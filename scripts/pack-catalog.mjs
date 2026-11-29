@@ -12,8 +12,16 @@ export function catalogPayload() {
 }
 
 export function packCatalog() {
-  const json = JSON.stringify(catalogPayload());
-  return deflateRawSync(Buffer.from(json), { level: 9 }).toString("base64");
+  const { flags, hooks, ...extras } = catalogPayload();
+  if (Object.keys(hooks).length !== flags.length || flags.some(({ c }) => typeof hooks[c] !== "string")) {
+    throw new Error("O catálogo deve ter uma dica por bandeira.");
+  }
+  const json = JSON.stringify({
+    ...extras,
+    flags: flags.map(({ c, n, r, sr, st, o, cl, v, a }) => [c, n, r, sr, st, o, cl, v.join(""), a]),
+    hooks: flags.map(({ c }) => hooks[c])
+  });
+  return deflateRawSync(json, { level: 9, memLevel: 6 }).toString("base64");
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -37,7 +37,12 @@ export interface FamilyInfo {
 
 export { STAGES, TOTAL_FLAGS, type StageInfo } from "./codes";
 
-const CATALOG = JSON.parse(unpackText(CATALOG_PACK)) as {
+type FlagRow = readonly [
+  code: string, name: string, region: string, subregion: string, stage: number,
+  order: number, visualClass: string, neighbors: string, aliases: readonly string[] | null
+];
+
+interface CatalogPayload {
   flags: readonly Omit<FlagCompact, "g">[];
   families: readonly FamilyInfo[];
   neighborhoods: readonly FamilyInfo[];
@@ -45,7 +50,22 @@ const CATALOG = JSON.parse(unpackText(CATALOG_PACK)) as {
   nameNotes: readonly { code: string; name: string; note: string }[];
   flagLookalikes: readonly (readonly string[])[];
   nameLookalikes: readonly (readonly string[])[];
-};
+}
+
+export function unpackCatalog(packed: string): CatalogPayload {
+  const { flags, hooks, ...extras } = JSON.parse(unpackText(packed)) as
+    Omit<CatalogPayload, "flags" | "hooks"> & { flags: readonly FlagRow[]; hooks: readonly string[] };
+
+  return {
+    ...extras,
+    flags: flags.map(([c, n, r, sr, st, o, cl, neighbors, a]) => ({
+      c, n, r, sr, st, o, cl, v: neighbors.match(/../g) ?? [], ...(a ? { a } : {})
+    })),
+    hooks: Object.fromEntries(flags.map(([code], index) => [code, hooks[index]]))
+  };
+}
+
+const CATALOG = unpackCatalog(CATALOG_PACK);
 
 export const FLAGS: readonly FlagCompact[] = CATALOG.flags.map((f) => (VISUAL_GROUPS[f.c] ? { ...f, g: VISUAL_GROUPS[f.c] } : f));
 

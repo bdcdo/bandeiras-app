@@ -3,7 +3,7 @@
 // os textos do catálogo comprimidos no bundle do cliente.
 
 class Tree {
-  table = new Uint16Array(16);
+  counts = new Uint16Array(16);
   trans = new Uint16Array(288);
 }
 
@@ -43,24 +43,24 @@ lengthBase[28] = 258;
 
 (function buildFixedTrees() {
   const lt = fixedLiteralTree;
-  lt.table[7] = 24;
-  lt.table[8] = 152;
-  lt.table[9] = 112;
+  lt.counts[7] = 24;
+  lt.counts[8] = 152;
+  lt.counts[9] = 112;
   for (let i = 0; i < 24; i++) lt.trans[i] = 256 + i;
   for (let i = 0; i < 144; i++) lt.trans[24 + i] = i;
   for (let i = 0; i < 8; i++) lt.trans[24 + 144 + i] = 280 + i;
   for (let i = 0; i < 112; i++) lt.trans[24 + 144 + 8 + i] = 144 + i;
-  fixedDistanceTree.table[5] = 32;
+  fixedDistanceTree.counts[5] = 32;
   for (let i = 0; i < 32; i++) fixedDistanceTree.trans[i] = i;
 })();
 
 function buildTree(t: Tree, codeLengths: Uint8Array, off: number, num: number) {
-  t.table.fill(0);
-  for (let i = 0; i < num; i++) t.table[codeLengths[off + i]]++;
-  t.table[0] = 0;
+  t.counts.fill(0);
+  for (let i = 0; i < num; i++) t.counts[codeLengths[off + i]]++;
+  t.counts[0] = 0;
   for (let sum = 0, i = 0; i < 16; i++) {
     offsets[i] = sum;
-    sum += t.table[i];
+    sum += t.counts[i];
   }
   for (let i = 0; i < num; i++) {
     if (codeLengths[off + i]) t.trans[offsets[codeLengths[off + i]]++] = i;
@@ -93,8 +93,8 @@ function decodeSymbol(d: State, t: Tree): number {
     cur = 2 * cur + (tag & 1);
     tag >>>= 1;
     ++len;
-    sum += t.table[len];
-    cur -= t.table[len];
+    sum += t.counts[len];
+    cur -= t.counts[len];
   } while (cur >= 0);
   d.tag = tag;
   d.bitcount -= len;
@@ -182,25 +182,8 @@ export function inflateRaw(source: Uint8Array): Uint8Array {
   return Uint8Array.from(d.dest);
 }
 
-const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-export function base64ToBytes(text: string): Uint8Array {
-  const clean = text.replace(/=+$/, "");
-  const out = new Uint8Array((clean.length * 3) >> 2);
-  let buffer = 0;
-  let bits = 0;
-  let j = 0;
-  for (let i = 0; i < clean.length; i++) {
-    const value = BASE64.indexOf(clean[i]);
-    if (value < 0) throw new Error("Base64 inválido.");
-    buffer = ((buffer << 6) | value) & 0xffffff;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      out[j++] = (buffer >> bits) & 0xff;
-    }
-  }
-  return out;
+function base64ToBytes(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0));
 }
 
 /** Texto UTF-8 guardado como DEFLATE bruto em base64. */

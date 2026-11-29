@@ -93,7 +93,7 @@ export function SettingsView() {
           <span className="text-stone-700">Digitar nas revisões</span>
           <input
             checked={settings.preferTyping}
-            className="h-4 w-4 accent-stone-900"
+            className="size-4 accent-stone-900"
             type="checkbox"
             disabled={saving}
             onChange={(e) => void save({ preferTyping: e.currentTarget.checked })}

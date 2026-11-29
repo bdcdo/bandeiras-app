@@ -36,7 +36,7 @@ function AuthAvatar({ label, picture }: { label: string; picture?: string }) {
     return (
       <img
         alt=""
-        className="h-7 w-7 shrink-0 rounded-full border border-stone-300 bg-stone-100 object-cover"
+        className="size-7 shrink-0 rounded-full border border-stone-300 bg-stone-100 object-cover"
         referrerPolicy="no-referrer"
         src={picture}
       />
@@ -46,7 +46,7 @@ function AuthAvatar({ label, picture }: { label: string; picture?: string }) {
   return (
     <span
       aria-hidden="true"
-      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-stone-300 bg-[#16355E] text-xs font-bold text-white"
+      className="flex size-7 shrink-0 items-center justify-center rounded-full border border-stone-300 bg-[#16355E] text-xs font-bold text-white"
     >
       {initial}
     </span>
@@ -117,7 +117,7 @@ function Header() {
       <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <div className="flex items-center gap-4 sm:gap-6">
           <Link to="/" className="flex items-center gap-2.5 text-stone-950">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-900">
+            <span className="flex size-8 items-center justify-center rounded-lg bg-stone-900">
               <FlagMark />
             </span>
             <span className="hidden text-sm font-semibold tracking-tight sm:inline">Bandeiras</span>

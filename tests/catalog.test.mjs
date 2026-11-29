@@ -13,15 +13,15 @@ registerHooks({
   }
 });
 
-const { inflateRaw, unpackText } = await import("../shared/inflate.ts");
+const { inflateRaw } = await import("../shared/inflate.ts");
 const { CATALOG_PACK } = await import("../shared/catalog-pack.ts");
-const { FAMILIES, FLAG_HOOKS, FLAGS, NEIGHBORHOODS } = await import("../shared/catalog.ts");
+const { FAMILIES, FLAG_HOOKS, FLAGS, NEIGHBORHOODS, unpackCatalog } = await import("../shared/catalog.ts");
 const { FLAG_CODES, STAGES, VISUAL_GROUPS } = await import("../shared/codes.ts");
 const { catalogPayload } = await import("../scripts/pack-catalog.mjs");
 
 test("o pacote comprimido está em dia com data/catalog.json e data/hooks.json", () => {
   assert.deepEqual(
-    JSON.parse(unpackText(CATALOG_PACK)),
+    unpackCatalog(CATALOG_PACK),
     catalogPayload(),
     "Rode node scripts/pack-catalog.mjs depois de editar data/."
   );

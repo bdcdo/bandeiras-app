@@ -118,7 +118,7 @@ export function AtlasView() {
                 aria-pressed={phaseFilter === ph}
                 onClick={() => setPhaseFilter(phaseFilter === ph ? "all" : ph)}
               >
-                <span className={`h-2 w-2 rounded-full ${PHASE_META[ph].dot}`} />
+                <span className={`size-2 rounded-full ${PHASE_META[ph].dot}`} />
                 {PHASE_META[ph].label}
               </Button>
             ))}
@@ -136,7 +136,7 @@ export function AtlasView() {
                   <FlagImage code={flag.c} size="md" />
                 </span>
                 <span className="mt-3 flex items-center gap-1.5 text-sm text-stone-900">
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PHASE_META[cardPhase(cards[flag.c])].dot}`} />
+                  <span className={`size-1.5 shrink-0 rounded-full ${PHASE_META[cardPhase(cards[flag.c])].dot}`} />
                   <span>{flag.n}</span>
                 </span>
               </Button>
@@ -197,7 +197,7 @@ export function AtlasView() {
               const ph = cardPhase(card);
               return (
                 <p className="mt-1 flex items-center justify-center gap-1.5 text-sm text-stone-500">
-                  <span className={`h-2 w-2 rounded-full ${PHASE_META[ph].dot}`} />
+                  <span className={`size-2 rounded-full ${PHASE_META[ph].dot}`} />
                   {PHASE_META[ph].label}
                   {card?.t ? `, revisar ${formatIntervalPt(card.n, now)}` : ""}
                 </p>
