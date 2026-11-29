@@ -18,7 +18,7 @@ export function Heading({ as: Tag = "h1", size = "standard", className, ...props
 }
 
 export function Skeleton({ className }: { className: string }) {
-  return <div aria-hidden="true" className={cn("rounded-xl bg-stone-100 motion-safe:animate-pulse", className)} />;
+  return <div aria-hidden="true" className={cn("rounded-xl bg-stone-100", className)} />;
 }
 
 export function ProgressBar({ label, percent, className }: { label: string; percent: number; className?: string }) {

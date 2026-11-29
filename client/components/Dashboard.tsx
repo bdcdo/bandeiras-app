@@ -1,4 +1,4 @@
-import { Link, useAuth, useNavigate } from "lakebed/client";
+import { useAuth, useNavigate } from "lakebed/client";
 import { useEffect } from "preact/hooks";
 import { FLAGS, TOTAL_FLAGS } from "../../shared/catalog";
 import { countPhases, DEFAULT_SETTINGS, isDue, selectNew } from "../../shared/srs";
@@ -49,7 +49,7 @@ export function Dashboard() {
           : "Tudo em dia";
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-8 sm:py-12">
+    <div className="mx-auto max-w-2xl px-4 py-8 sm:py-10">
       {/* Bloco principal */}
       <section>
         <div className="flex min-h-[4.5rem] flex-wrap items-end gap-3">
@@ -92,10 +92,6 @@ export function Dashboard() {
           </div>
         ) : null}
       </section>
-
-      <Link to="/ajustes" className="mt-12 inline-block py-3 text-sm text-stone-500 hover:underline">
-        Ajustes
-      </Link>
     </div>
   );
 }

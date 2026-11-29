@@ -39,9 +39,9 @@ const HEIGHT_CLASS: Record<NonNullable<FlagImageProps["size"]>, string> = {
   xs: "h-6",
   sm: "h-9",
   md: "h-16",
-  lg: "h-32 sm:h-40",
-  prompt: "h-24 sm:h-52",
-  xl: "h-40 sm:h-52"
+  lg: "h-28 sm:h-36",
+  prompt: "h-24 sm:h-40",
+  xl: "h-36 sm:h-44"
 };
 
 /**
@@ -68,8 +68,8 @@ export function FlagImage({ code, alt, size = "md", className = "" }: FlagImageP
         alt={alt ?? (flag ? `Bandeira de ${flag.n}` : `Bandeira ${code}`)}
         className={`block h-auto max-h-full w-auto max-w-full ${
           isNepal
-            ? "drop-shadow-sm"
-            : "rounded-[4px] border border-stone-900/12 bg-white shadow-xs"
+            ? ""
+            : "rounded-[4px] border border-stone-900/12 bg-white"
         }`}
         decoding="async"
         loading={size === "lg" || size === "xl" || size === "prompt" ? "eager" : "lazy"}

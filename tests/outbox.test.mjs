@@ -25,14 +25,15 @@ Object.defineProperty(globalThis, "localStorage", { value: {
 globalThis.location = new URL("https://bandeiras.example/estudar");
 globalThis.window = new EventTarget();
 globalThis.document = Object.assign(new EventTarget(), { visibilityState: "hidden" });
-globalThis.testIdentity = { userId: null }; // O visitante real usa cookie, sem credencial nesta API.
+globalThis.testIdentity = { userId: null };
 
 const { bindOutbox, clearOutbox, enqueueAnswer, flushOutbox } = await import("../client/outbox.ts");
-const correct = { code: "br", outcome: "correct" };
-const acknowledge = (body) => Response.json({ ids: body.answers.map(({ id }) => id) });
+const sampleCard = [5, 5, Date.now(), Date.now() + 86_400_000, 1, 0, "revisando"];
+const correct = { code: "br", outcome: "correct", card: sampleCard };
+const acknowledge = (body) => Response.json({ ids: body.ids });
 const entries = (owner) => [...storage.keys()].filter((k) => k.startsWith(`bandeiras:v1:outbox:${owner}:answer:`));
 
-test("visitante trabalha localmente e só confirma ao sair; falha preserva a fila para reabertura", async () => {
+test("visitante trabalha localmente e envia lote agregado ao sair; falha preserva a fila", async () => {
   const posts = [];
   globalThis.fetch = async (_, request) => {
     posts.push(request);
@@ -40,7 +41,7 @@ test("visitante trabalha localmente e só confirma ao sair; falha preserva a fil
   };
   bindOutbox("guest-a", false);
   enqueueAnswer(correct);
-  enqueueAnswer({ code: "jp", outcome: "known" });
+  enqueueAnswer({ code: "jp", outcome: "known", card: sampleCard });
   assert.equal(posts.length, 0);
   assert.equal(entries("guest-a").length, 2);
   assert.equal(await flushOutbox(), false);
@@ -53,7 +54,10 @@ test("visitante trabalha localmente e só confirma ao sair; falha preserva a fil
   globalThis.fetch = async (_, request) => {
     const body = JSON.parse(request.body);
     assert.equal(body.ownerId, "guest-a");
-    assert.equal(body.answers.length, 2);
+    assert.equal(body.ids.length, 2);
+    assert.equal(body.reviews, 2);
+    assert.equal(body.correct, 2);
+    assert.ok(body.cards.br && body.cards.jp);
     return acknowledge(body);
   };
   bindOutbox("guest-a", false);
@@ -73,7 +77,7 @@ test("confirmação antiga só apaga o lote da pessoa que enviou", async () => {
   const sending = flushOutbox();
 
   bindOutbox("account-c", true);
-  enqueueAnswer({ code: "jp", outcome: "known" });
+  enqueueAnswer({ code: "jp", outcome: "known", card: sampleCard });
   release();
   await sending;
   assert.equal(entries("guest-b").length, 0);
@@ -83,25 +87,10 @@ test("confirmação antiga só apaga o lote da pessoa que enviou", async () => {
   globalThis.fetch = async (_, request) => {
     const body = JSON.parse(request.body);
     assert.equal(request.headers["X-Lakebed-Token"], "token-ficticio");
-    assert.deepEqual(body.answers.map((answer) => answer.code), ["jp"]);
+    assert.deepEqual(Object.keys(body.cards), ["jp"]);
     return acknowledge(body);
   };
   assert.equal(await flushOutbox(), true);
-});
-
-test("carrega a fila gravada pelo cliente anterior e mantém respostas sem confirmação", async () => {
-  const legacyKey = "bandeiras:v1:outbox:guest-d";
-  storage.set(legacyKey, JSON.stringify([{ ...correct, id: "id-legado", at: Date.now(), tz: 180, answer: "conteúdo antigo" }]));
-  globalThis.fetch = async (_, request) => {
-    const { answers } = JSON.parse(request.body);
-    assert.equal(answers.length, 1);
-    assert.equal(answers[0].id, "id-legado");
-    return Response.json({ ids: [] });
-  };
-  bindOutbox("guest-d", false);
-  assert.equal(await flushOutbox(), false);
-  assert.equal(storage.has(legacyKey), false);
-  assert.equal(entries("guest-d").length, 1);
 });
 
 test("reset só descarta as respostas anteriores ao pedido da pessoa que o iniciou", (t) => {
@@ -110,11 +99,11 @@ test("reset só descarta as respostas anteriores ao pedido da pessoa que o inici
   t.mock.method(Date, "now", () => now);
   const before = enqueueAnswer(correct);
   now++;
-  const later = enqueueAnswer({ code: "jp", outcome: "known" });
+  const later = enqueueAnswer({ code: "jp", outcome: "known", card: sampleCard });
   clearOutbox("outra-pessoa", Infinity);
   assert.equal(entries("guest-reset").length, 2);
   clearOutbox("guest-reset", before.at);
-  assert.deepEqual(entries("guest-reset").map(key => JSON.parse(storage.get(key)).id), [later.id]);
+  assert.deepEqual(entries("guest-reset").map((key) => JSON.parse(storage.get(key)).id), [later.id]);
   clearOutbox("guest-reset", later.at);
   assert.equal(entries("guest-reset").length, 0);
 });

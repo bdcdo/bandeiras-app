@@ -25,7 +25,7 @@ export function Dialog({ label, onDismiss, children }: {
     <dialog
       ref={ref}
       aria-label={label}
-      className="fixed inset-x-0 bottom-0 top-auto m-0 max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl bg-white text-stone-900 shadow-xl backdrop:bg-stone-900/40 sm:inset-0 sm:m-auto sm:rounded-3xl"
+      className="fixed inset-x-0 bottom-0 top-auto m-0 max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border border-stone-200 bg-white text-stone-900 backdrop:bg-stone-900/40 sm:inset-0 sm:m-auto sm:rounded-3xl"
       onCancel={(e) => {
         e.preventDefault();
         onDismiss();

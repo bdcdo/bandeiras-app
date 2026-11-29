@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
@@ -11,7 +12,12 @@ registerHooks({
   }
 });
 
-const { FLAGS, FLAG_BY_CODE, STAGES } = await import("../shared/catalog.ts");
+const catalog = await import("../shared/catalog.ts");
+catalog.hydrateCatalog(
+  JSON.parse(readFileSync(new URL("../data/catalog.json", import.meta.url), "utf8")),
+  JSON.parse(readFileSync(new URL("../data/hooks.json", import.meta.url), "utf8"))
+);
+const { FLAGS, FLAG_BY_CODE, STAGES } = catalog;
 const { flagComparison, flagHook } = await import("../shared/hooks.ts");
 const { decodeMistakes, encodeMistakes, recentMistakes } = await import("../shared/mistake-log.ts");
 const { summarizeConfusions } = await import("../shared/mistakes.ts");

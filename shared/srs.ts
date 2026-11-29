@@ -60,31 +60,30 @@ export function normalizarRotulo(texto: string): string {
   return palavras.slice(inicio).join(" ");
 }
 
-/**
- * Nomes antigos ou populares que valem como resposta, com a explicação do nome
- * preferido hoje. Aparecem como nota quando a pessoa usa um deles.
- */
-const NAME_NOTES = CATALOG_EXTRAS.nameNotes;
+let cachedLabels: {
+  src: readonly FlagCompact[];
+  notes: ReadonlyMap<string, string>;
+  index: ReadonlyMap<string, string>;
+} | undefined;
 
-const LABEL_NOTES: ReadonlyMap<string, string> = new Map(
-  NAME_NOTES.map((n) => [normalizarRotulo(n.name), n.note])
-);
-
-const LABEL_INDEX: ReadonlyMap<string, string> = (() => {
-  const map = new Map<string, string>();
+function labelLookup() {
+  if (cachedLabels && cachedLabels.src === FLAGS) return cachedLabels;
+  const notes = new Map(CATALOG_EXTRAS.nameNotes.map((n) => [normalizarRotulo(n.name), n.note]));
+  const index = new Map<string, string>();
   for (const f of FLAGS) {
-    map.set(normalizarRotulo(f.n), f.c);
+    index.set(normalizarRotulo(f.n), f.c);
     for (const alias of f.a ?? []) {
       const norm = normalizarRotulo(alias);
-      if (!map.has(norm)) map.set(norm, f.c);
+      if (!index.has(norm)) index.set(norm, f.c);
     }
   }
-  for (const n of NAME_NOTES) {
+  for (const n of CATALOG_EXTRAS.nameNotes) {
     const norm = normalizarRotulo(n.name);
-    if (!map.has(norm)) map.set(norm, n.code);
+    if (!index.has(norm)) index.set(norm, n.code);
   }
-  return map;
-})();
+  cachedLabels = { src: FLAGS, notes, index };
+  return cachedLabels;
+}
 
 /** Distância de edição com transposição (Damerau restrita): troca, falta, sobra ou inversão de letras. */
 function editDistance(a: string, b: string, max: number): number {
@@ -132,12 +131,13 @@ export function resolveCountryInputDetailed(
 ): { code: string; note?: string } | undefined {
   const norm = normalizarRotulo(input);
   if (!norm) return undefined;
-  const exact = LABEL_INDEX.get(norm);
-  if (exact) return { code: exact, note: LABEL_NOTES.get(norm) };
+  const { index, notes } = labelLookup();
+  const exact = index.get(norm);
+  if (exact) return { code: exact, note: notes.get(norm) };
 
   let best: { code: string; label: string; dist: number } | undefined;
   let secondDist = Infinity;
-  for (const [label, code] of LABEL_INDEX) {
+  for (const [label, code] of index) {
     const max = typoTolerance(label.length);
     if (max === 0) continue;
     const d = editDistance(norm, label, max);
@@ -150,7 +150,7 @@ export function resolveCountryInputDetailed(
     }
   }
   if (!best || secondDist <= best.dist) return undefined;
-  return { code: best.code, note: LABEL_NOTES.get(best.label) };
+  return { code: best.code, note: notes.get(best.label) };
 }
 
 /**
@@ -243,16 +243,6 @@ export function getLearnedFamilySiblings(code: string, cards: CardsMap): { flag:
 
 // ---------- Confusões clássicas ----------
 
-/**
- * Grupos de bandeiras que se confundem pelo desenho. Dentro de cada grupo, todas tendem a
- * aparecer juntas nas opções, para a múltipla escolha cobrar justamente a diferença.
- */
-const FLAG_LOOKALIKES = CATALOG_EXTRAS.flagLookalikes;
-
-/** Grupos de países cujos NOMES se confundem (útil quando as opções são nomes). */
-const NAME_LOOKALIKES = CATALOG_EXTRAS.nameLookalikes;
-
-/** Para cada bandeira: as clássicas com que se confunde, com peso (quantos grupos dividem). */
 function buildPartners(nameWeight: number): ReadonlyMap<string, ReadonlyMap<string, number>> {
   const map = new Map<string, Map<string, number>>();
   const add = (groups: readonly (readonly string[])[], weight: number) => {
@@ -267,18 +257,23 @@ function buildPartners(nameWeight: number): ReadonlyMap<string, ReadonlyMap<stri
       }
     }
   };
-  add(FLAG_LOOKALIKES, 2);
-  add(NAME_LOOKALIKES, nameWeight);
+  add(CATALOG_EXTRAS.flagLookalikes, 2);
+  add(CATALOG_EXTRAS.nameLookalikes, nameWeight);
   return map;
 }
 
-// Quando as opções são nomes, o nome parecido (Áustria/Austrália) pesa mais que o desenho
-const PARTNERS_FOR_NAMES = buildPartners(2.2);
-const PARTNERS_FOR_FLAGS = buildPartners(0);
+let cachedPartners: {
+  src: readonly FlagCompact[];
+  names: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  flags: ReadonlyMap<string, ReadonlyMap<string, number>>;
+} | undefined;
 
 /** Parceiras clássicas de uma bandeira, da confusão mais forte para a mais fraca (empates sorteados). */
 export function classicConfusions(code: string, focus: "name" | "flag" = "name"): string[] {
-  const inner = (focus === "name" ? PARTNERS_FOR_NAMES : PARTNERS_FOR_FLAGS).get(code);
+  if (!cachedPartners || cachedPartners.src !== FLAGS) {
+    cachedPartners = { src: FLAGS, names: buildPartners(2.2), flags: buildPartners(0) };
+  }
+  const inner = (focus === "name" ? cachedPartners.names : cachedPartners.flags).get(code);
   if (!inner) return [];
   return [...inner.entries()]
     .filter(([, w]) => w > 0)

@@ -1,4 +1,4 @@
-import { INDISCERNIBLE_PAIRS, FLAG_CODES, VISUAL_GROUPS, isFlagCode } from "./codes";
+import { INDISCERNIBLE_PAIRS, FLAG_CODES, VISUAL_GROUPS, isFlagCode } from "./catalog";
 import {
   DESIRED_RETENTION,
   S_MIN,
@@ -97,19 +97,25 @@ export function parseCardsJson(raw: string): CardsMap {
   }
 }
 
+export type CardTuple = [number, number, number, number, number, number, CardState["state"]];
+
+export function cardToTuple(c: CardState): CardTuple {
+  return [
+    Math.round(c.stability * 1e8) / 1e8,
+    Math.round(c.difficulty * 1e8) / 1e8,
+    Math.round(c.t),
+    Math.round(c.n),
+    Math.max(0, Math.floor(c.reps)),
+    Math.max(0, Math.floor(c.lapses)),
+    c.state
+  ];
+}
+
 export function serializeCardsJson(cards: CardsMap): string {
-  const compact: Record<string, number | [number, number, number, number, number, number, CardState["state"]]> = { v: 2 };
+  const compact: Record<string, number | CardTuple> = { v: 2 };
   for (const [code, c] of Object.entries(cards)) {
     if (!isFlagCode(code) || !c || c.t <= 0) continue;
-    compact[code] = [
-      Math.round(c.stability * 1e8) / 1e8,
-      Math.round(c.difficulty * 1e8) / 1e8,
-      Math.round(c.t),
-      Math.round(c.n),
-      Math.max(0, Math.floor(c.reps)),
-      Math.max(0, Math.floor(c.lapses)),
-      c.state
-    ];
+    compact[code] = cardToTuple(c);
   }
   return JSON.stringify(compact);
 }

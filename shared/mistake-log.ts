@@ -1,4 +1,4 @@
-import { isFlagCode } from "./codes";
+import { isFlagCode } from "./catalog";
 import type { ConfusionPair } from "./mistakes";
 
 export const MISTAKES_KEPT = 200;

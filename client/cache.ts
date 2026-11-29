@@ -1,6 +1,6 @@
 import { useAuth } from "lakebed/client";
 import { useEffect, useMemo } from "preact/hooks";
-import { applyStudyAnswer, cardPhase, computeLocalDay } from "../shared/srs";
+import { applyStudyAnswer, cardPhase, computeLocalDay, isConsecutiveDay, parseCardsJson, type CardsMap } from "../shared/srs";
 import { decodeMistakes, recentMistakes } from "../shared/mistake-log";
 import { summarizeConfusions } from "../shared/mistakes";
 import { client } from "./api";
@@ -11,8 +11,8 @@ import { forgetConfirmed, usePendingAnswers, type PendingAnswer } from "./outbox
  * na hora com ela e é substituída pelo dado do servidor assim que ele chega. Sem armazenamento
  * disponível (aba anônima, bloqueio), tudo funciona igual, só sem o atalho.
  */
-// v2: cartões no formato FSRS. Cópias v1 (formato antigo) são ignoradas.
-const PREFIX = "bandeiras:v2";
+// v3: servidor envia cardsJson bruto e o cliente calcula FSRS/fases.
+const PREFIX = "bandeiras:v3";
 
 export function readLocal<T>(key: string): T | undefined {
   try {
@@ -54,7 +54,8 @@ function useCached<T>(name: string, live: T | undefined): T | undefined {
   return live ?? cached;
 }
 
-export type AppState = NonNullable<ReturnType<typeof useLiveState>>;
+export type RawAppState = NonNullable<ReturnType<typeof useLiveState>>;
+export type AppState = Omit<RawAppState, "cardsJson"> & { cards: CardsMap };
 function useLiveState() {
   return client.useQuery("getState");
 }
@@ -85,17 +86,24 @@ export function useAppState() {
   return useMemo(() => (base ? withPending(base, answers) : base), [base, answers]);
 }
 
-function withPending(state: AppState, pending: PendingAnswer[]) {
+function withPending(state: RawAppState, pending: PendingAnswer[]) {
   const applied = new Set(state.appliedIds?.split(","));
   const answers = pending
     .filter((p) => !applied.has(p.id) && p.at > (state.progressResetAt ?? 0))
     .sort((x, y) => x.at - y.at);
-  let cards = { ...state.cards };
+  let cards: CardsMap = parseCardsJson(state.cardsJson ?? "{}");
   const mistakes = decodeMistakes(state.mistakesLog ?? "");
-  let todayReviews = state.todayReviews;
-  let todayNew = state.todayNew;
   const now = Date.now();
+  const today = computeLocalDay(now, new Date().getTimezoneOffset());
+  const isSameDay = state.todayDay === today;
+  const streakStillAlive = state.lastStudyDay === today || isConsecutiveDay(state.lastStudyDay, today);
+  let todayReviews = isSameDay ? state.todayReviews : 0;
+  let todayNew = isSameDay ? state.todayNew : 0;
   for (const a of answers) {
+    if (a.outcome === "reset") {
+      delete cards[a.code];
+      continue;
+    }
     if (a.outcome === "mistake" || a.outcome === "wrong") {
       mistakes.push({ flagCode: a.code, answerCode: a.answerCode ?? "", atMs: a.at });
     }
@@ -107,5 +115,12 @@ function withPending(state: AppState, pending: PendingAnswer[]) {
       if (cardPhase(previous) === "nova") todayNew++;
     }
   }
-  return { ...state, cards, todayReviews, todayNew, ...summarizeConfusions(recentMistakes(mistakes)) };
+  return {
+    ...state,
+    cards,
+    streakDays: streakStillAlive ? state.streakDays : 0,
+    todayReviews,
+    todayNew,
+    ...summarizeConfusions(recentMistakes(mistakes))
+  };
 }

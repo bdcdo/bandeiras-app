@@ -1,30 +1,23 @@
-// Dados gerados a partir de bdcdo/bandeiras (193 Estados-membros da ONU) com ordem pedagógica revisada em 6 etapas,
-// cada uma misturando os cinco continentes. A fonte editável fica em data/catalog.json e data/hooks.json;
-// o bundle leva a versão comprimida (shared/catalog-pack.ts), gerada por scripts/pack-catalog.mjs.
-import { CATALOG_PACK } from "./catalog-pack";
-import { VISUAL_GROUPS } from "./codes";
-import { unpackText } from "./inflate";
+// Catálogo das 193 bandeiras da ONU (fonte em data/catalog.json e data/hooks.json).
+// No navegador, é carregado via CDN com cache em localStorage (client/catalog-loader.ts);
+// nos testes, é hidratado direto dos arquivos em data/.
+
+export interface StageInfo {
+  id: number;
+  nome: string;
+  codigos: readonly string[];
+}
 
 export interface FlagCompact {
-  /** Código ISO 3166-1 alpha-2 */
   c: string;
-  /** Nome oficial em pt-BR */
   n: string;
-  /** Aliases aceitos na recordação */
   a?: readonly string[];
-  /** Continente / região M49 */
   r: string;
-  /** Sub-região M49 */
   sr: string;
-  /** Etapa pedagógica (1..6) */
   st: number;
-  /** Ordem pedagógica global (1..193) */
   o: number;
-  /** Classe visual */
   cl: string;
-  /** IDs das famílias visuais */
   g?: readonly string[];
-  /** 6 vizinhos visuais mais próximos */
   v: readonly string[];
 }
 
@@ -35,63 +28,74 @@ export interface FamilyInfo {
   traco: Readonly<Record<string, string>>;
 }
 
-export { STAGES, TOTAL_FLAGS, type StageInfo } from "./codes";
-
-type FlagRow = readonly [
-  code: string, name: string, region: string, subregion: string, stage: number,
-  order: number, visualClass: string, neighbors: string, aliases: readonly string[] | null
-];
-
-interface CatalogPayload {
+export interface RawCatalogData {
+  stages: readonly (readonly [number, string, string])[];
+  visualGroups: string;
+  comparisons: Readonly<Record<string, readonly [string, string]>>;
   flags: readonly Omit<FlagCompact, "g">[];
   families: readonly FamilyInfo[];
   neighborhoods: readonly FamilyInfo[];
-  hooks: Readonly<Record<string, string>>;
   nameNotes: readonly { code: string; name: string; note: string }[];
   flagLookalikes: readonly (readonly string[])[];
   nameLookalikes: readonly (readonly string[])[];
 }
 
-export function unpackCatalog(packed: string): CatalogPayload {
-  const { flags, hooks, ...extras } = JSON.parse(unpackText(packed)) as
-    Omit<CatalogPayload, "flags" | "hooks"> & { flags: readonly FlagRow[]; hooks: readonly string[] };
+export const INDISCERNIBLE_PAIRS: readonly (readonly [string, string])[] = [["ro", "td"]];
+export const TOTAL_FLAGS = 193;
 
-  return {
-    ...extras,
-    flags: flags.map(([c, n, r, sr, st, o, cl, neighbors, a]) => ({
-      c, n, r, sr, st, o, cl, v: neighbors.match(/../g) ?? [], ...(a ? { a } : {})
-    })),
-    hooks: Object.fromEntries(flags.map(([code], index) => [code, hooks[index]]))
-  };
+export let STAGES: readonly StageInfo[] = [];
+export let FLAG_CODES: readonly string[] = [];
+let CODE_SET: ReadonlySet<string> = new Set();
+export let VISUAL_GROUPS: Readonly<Record<string, readonly string[]>> = {};
+export let FLAGS: readonly FlagCompact[] = [];
+export let FAMILIES: readonly FamilyInfo[] = [];
+export let NEIGHBORHOODS: readonly FamilyInfo[] = [];
+export let FLAG_HOOKS: Readonly<Record<string, string>> = {};
+export let CATALOG_EXTRAS: {
+  nameNotes: readonly { code: string; name: string; note: string }[];
+  flagLookalikes: readonly (readonly string[])[];
+  nameLookalikes: readonly (readonly string[])[];
+  comparisons: Readonly<Record<string, readonly [string, string]>>;
+} = { nameNotes: [], flagLookalikes: [], nameLookalikes: [], comparisons: {} };
+export let FLAG_BY_CODE: ReadonlyMap<string, FlagCompact> = new Map();
+export let FAMILY_BY_ID: ReadonlyMap<string, FamilyInfo> = new Map();
+
+export function isFlagCode(code: string): boolean {
+  return CODE_SET.has(code);
 }
 
-const CATALOG = unpackCatalog(CATALOG_PACK);
+export function isCatalogReady(): boolean {
+  return FLAGS.length > 0;
+}
 
-export const FLAGS: readonly FlagCompact[] = CATALOG.flags.map((f) => (VISUAL_GROUPS[f.c] ? { ...f, g: VISUAL_GROUPS[f.c] } : f));
-
-export const FAMILIES: readonly FamilyInfo[] = CATALOG.families;
-
-export const NEIGHBORHOODS: readonly FamilyInfo[] = CATALOG.neighborhoods;
-
-/** Dica de memória de cada bandeira (data/hooks.json). */
-export const FLAG_HOOKS: Readonly<Record<string, string>> = CATALOG.hooks;
-
-/** Tabelas curadas usadas por srs.ts: nomes antigos e grupos de bandeiras e nomes parecidos. */
-export const CATALOG_EXTRAS = {
-  nameNotes: CATALOG.nameNotes,
-  flagLookalikes: CATALOG.flagLookalikes,
-  nameLookalikes: CATALOG.nameLookalikes
-};
-
-export const FLAG_BY_CODE: ReadonlyMap<string, FlagCompact> = new Map(FLAGS.map((f) => [f.c, f]));
-export const FAMILY_BY_ID: ReadonlyMap<string, FamilyInfo> = new Map(FAMILIES.map((f) => [f.id, f]));
+export function hydrateCatalog(data: RawCatalogData, hooks: Readonly<Record<string, string>>): void {
+  STAGES = data.stages.map(([id, nome, codigos]) => ({ id, nome, codigos: codigos.split(" ") }));
+  FLAG_CODES = STAGES.flatMap((s) => s.codigos);
+  CODE_SET = new Set(FLAG_CODES);
+  const groups: Record<string, string[]> = {};
+  for (const entry of data.visualGroups.split(";")) {
+    const [id, members] = entry.split(":");
+    for (const code of members.split(" ")) (groups[code] ??= []).push(id);
+  }
+  VISUAL_GROUPS = groups;
+  FLAGS = data.flags.map((f) => (VISUAL_GROUPS[f.c] ? { ...f, g: VISUAL_GROUPS[f.c] } : f));
+  FAMILIES = data.families;
+  NEIGHBORHOODS = data.neighborhoods;
+  FLAG_HOOKS = hooks;
+  CATALOG_EXTRAS = {
+    nameNotes: data.nameNotes,
+    flagLookalikes: data.flagLookalikes,
+    nameLookalikes: data.nameLookalikes,
+    comparisons: data.comparisons
+  };
+  FLAG_BY_CODE = new Map(FLAGS.map((f) => [f.c, f]));
+  FAMILY_BY_ID = new Map(FAMILIES.map((f) => [f.id, f]));
+}
 
 export const REGIONS = ["Américas", "Europa", "Ásia", "África", "Oceania"] as const;
 
-/** Larguras que o flagcdn oferece; cada tamanho de tela pede só o necessário. */
 export type FlagWidth = 80 | 160 | 320 | 640;
 
-/** Bandeira em WebP (poucos KB), de um CDN rápido e com todas as 193. */
 export function flagImageUrl(code: string, width: FlagWidth = 640): string {
   return `https://flagcdn.com/w${width}/${code}.webp`;
 }

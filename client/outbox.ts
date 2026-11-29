@@ -1,17 +1,18 @@
 import { getIdentity } from "lakebed/client";
 import { useEffect, useState } from "preact/hooks";
-import type { ReviewOutcome } from "../shared/srs";
+import type { CardTuple, ReviewOutcome } from "../shared/srs";
 
 export interface PendingAnswer {
   id: string;
   code: string;
-  outcome: ReviewOutcome | "mistake";
+  outcome: ReviewOutcome | "mistake" | "reset";
   at: number;
   tz: number;
+  day?: string;
+  card?: CardTuple | null;
   answerCode?: string;
 }
 
-/** Sessões curtas enviam ao sair. Este teto salva sessões longas e mantém keepalive pequeno. */
 const BATCH_SIZE = 48;
 const PREFIX = "bandeiras:v1:outbox:";
 const items = new Map<string, PendingAnswer>();
@@ -25,9 +26,7 @@ let inFlight: Promise<boolean> | undefined;
 let retryAt = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-function localKey(owner: string, id: string) {
-  return `${PREFIX}${owner}:answer:${id}`;
-}
+const localKey = (owner: string, id: string) => `${PREFIX}${owner}:answer:${id}`;
 
 function store(owner: string, answer: PendingAnswer) {
   try {
@@ -42,17 +41,6 @@ function store(owner: string, answer: PendingAnswer) {
 
 function readStored(owner: string) {
   try {
-    const legacyKey = PREFIX + owner;
-    const legacy = JSON.parse(localStorage.getItem(legacyKey) ?? "[]") as PendingAnswer[];
-    if (Array.isArray(legacy)) {
-      let migrated = true;
-      for (const { id, code, outcome, at, tz, answerCode } of legacy) {
-        const answer = { id, code, outcome, at, tz, answerCode };
-        items.set(id, answer);
-        if (!store(owner, answer)) migrated = false;
-      }
-      if (legacy.length && migrated) localStorage.removeItem(legacyKey);
-    }
     const keyPrefix = localKey(owner, "");
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
@@ -62,17 +50,11 @@ function readStored(owner: string) {
       const answer = JSON.parse(value) as PendingAnswer;
       items.set(answer.id, answer);
     }
-  } catch {
-    // O envio direto continua disponível quando o navegador bloqueia armazenamento.
-  }
+  } catch {}
 }
 
 function removeStored(owner: string, id: string) {
-  try {
-    localStorage.removeItem(localKey(owner, id));
-  } catch {
-    // Uma resposta já confirmada pode ser reenviada quando o armazenamento voltar.
-  }
+  try { localStorage.removeItem(localKey(owner, id)); } catch {}
 }
 
 function emit() {
@@ -99,8 +81,11 @@ function answerId(): string {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_");
 }
 
-export function enqueueAnswer(answer: Omit<PendingAnswer, "id" | "at" | "tz">): PendingAnswer {
-  const saved = { ...answer, id: answerId(), at: Date.now(), tz: new Date().getTimezoneOffset() };
+export function enqueueAnswer(answer: Omit<PendingAnswer, "id" | "at" | "tz" | "day"> & { at?: number }): PendingAnswer {
+  const at = answer.at ?? Date.now();
+  const tz = new Date().getTimezoneOffset();
+  const day = new Date(at - tz * 60_000).toISOString().slice(0, 10);
+  const saved = { ...answer, id: answerId(), at, tz, day };
   items.set(saved.id, saved);
   if (ownerId) store(ownerId, saved);
   else volatile.add(saved.id);
@@ -109,7 +94,6 @@ export function enqueueAnswer(answer: Omit<PendingAnswer, "id" | "at" | "tz">): 
   return saved;
 }
 
-/** Descarta apenas respostas anteriores ao reset confirmado para esta conta. */
 export function clearOutbox(user: string, before: number) {
   if (ownerId !== user) return;
   for (const [id, answer] of items) {
@@ -132,7 +116,6 @@ export function forgetConfirmed(appliedIds: string) {
   if (changed) emit();
 }
 
-/** Envia no máximo um lote por requisição e só remove após confirmação do servidor. */
 export function flushOutbox(): Promise<boolean> {
   if (!items.size) return Promise.resolve(true);
   if (inFlight) return inFlight;
@@ -145,10 +128,36 @@ export function flushOutbox(): Promise<boolean> {
 
   const sending = send(user, identity?.token);
   inFlight = sending;
-  void sending.finally(() => {
-    if (inFlight === sending) inFlight = undefined;
-  });
+  void sending.finally(() => { if (inFlight === sending) inFlight = undefined; });
   return sending;
+}
+
+function packBatch(owner: string, batch: PendingAnswer[]) {
+  const cards: Record<string, CardTuple | null> = {};
+  const errs: string[] = [];
+  let reviews = 0;
+  let correct = 0;
+  let day = "";
+  let maxAt = 0;
+  for (const a of batch) {
+    if (a.at > maxAt) maxAt = a.at;
+    if (a.day && a.day > day) day = a.day;
+    if (a.outcome === "reset") {
+      cards[a.code] = null;
+      continue;
+    }
+    if (a.outcome === "mistake" || a.outcome === "wrong") {
+      const ans = a.answerCode && /^[a-z]{2}$/.test(a.answerCode) ? a.answerCode : "--";
+      errs.push(a.code + ans + Math.round(a.at).toString(36));
+    }
+    if (a.outcome === "mistake") continue;
+    if (a.card) cards[a.code] = a.card;
+    if (a.outcome !== "introduced") {
+      reviews++;
+      if (a.outcome !== "wrong") correct++;
+    }
+  }
+  return { ownerId: owner, ids: batch.map((a) => a.id), cards, mistakes: errs.join("|"), day, reviews, correct, maxAt };
 }
 
 async function send(user: string, token?: string): Promise<boolean> {
@@ -163,7 +172,7 @@ async function send(user: string, token?: string): Promise<boolean> {
       const response = await fetch(url, {
         method: "POST",
         headers,
-        body: JSON.stringify({ ownerId: user, answers: batch }),
+        body: JSON.stringify(packBatch(user, batch)),
         credentials: "same-origin",
         keepalive: true
       });
@@ -215,27 +224,11 @@ export function usePendingAnswers(user: string | null) {
 
 if (typeof window !== "undefined") {
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") void flushOutbox();
-    else if (items.size) void flushOutbox();
+    if (document.visibilityState === "hidden" || items.size) void flushOutbox();
   });
   window.addEventListener("pagehide", () => void flushOutbox());
   window.addEventListener("online", () => {
     retryAt = 0;
     void flushOutbox();
-  });
-  window.addEventListener("storage", (event) => {
-    if (!ownerId || !event.key) return;
-    const prefix = localKey(ownerId, "");
-    if (!event.key.startsWith(prefix)) return;
-    const id = event.key.slice(prefix.length);
-    if (event.newValue) items.set(id, JSON.parse(event.newValue) as PendingAnswer);
-    else {
-      const answer = items.get(id);
-      if (answer && !volatile.has(id)) {
-        items.delete(id);
-        confirmed.set(id, answer);
-      }
-    }
-    emit();
   });
 }

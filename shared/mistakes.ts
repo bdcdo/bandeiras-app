@@ -1,4 +1,4 @@
-import { isFlagCode } from "./codes";
+import { isFlagCode } from "./catalog";
 
 export interface ConfusionPair {
   flagCode: string;

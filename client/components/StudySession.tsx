@@ -7,6 +7,7 @@ import {
   applyStudyAnswer,
   areIndiscernible,
   buildStudyQueue,
+  cardToTuple,
   DEFAULT_SETTINGS,
   getDistinctiveInfo,
   namesLookAlike,
@@ -240,8 +241,11 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
 
   /** Grava a resposta sem bloquear a tela: atualiza na hora e põe na fila de envio em lote. */
   function saveAnswer(code: string, outcome: ReviewOutcome, answerCode?: string) {
-    const answer = enqueueAnswer({ code, outcome, answerCode });
-    setSessionCards((prev) => applyStudyAnswer(prev, code, outcome, answer.at, answerCode));
+    const at = Date.now();
+    const nextCards = applyStudyAnswer(sessionCards, code, outcome, at, answerCode);
+    setSessionCards(nextCards);
+    const updated = nextCards[code];
+    enqueueAnswer({ code, outcome, answerCode, at, card: updated ? cardToTuple(updated) : undefined });
   }
 
   function resetStep() {
@@ -486,7 +490,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
     (currentStep.kind === "type-name" && !fallbackToMc && (!feedback || feedback.correct));
 
   return (
-    <div className="mx-auto max-w-xl px-4 py-6 sm:py-10">
+    <div className="mx-auto max-w-xl px-4 py-4 sm:py-6">
       {/* Topo */}
       <div className="flex items-center gap-4">
         <CloseButton aria-label="Sair" onClick={() => navigate("/")} className="-ml-2" />
@@ -502,16 +506,16 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
         ) : null}
       </div>
 
-      <div className={typingPrompt ? "mt-4 sm:mt-14" : "mt-10 sm:mt-14"}>
+      <div className={typingPrompt ? "mt-4 sm:mt-7" : "mt-6 sm:mt-7"}>
         {/* Bandeira em destaque */}
         {showFlagPrompt ? (
           <div className="flex justify-center">
             <FlagImage
               code={flag.c}
               size={typingPrompt ? "prompt" : "xl"}
-              className={`rounded-md transition-shadow duration-200 ${
+              className={`rounded-md ${
                 // Ao acertar digitando, o campo verde já basta; o contorno fica só na múltipla escolha
-                solved && currentStep.kind === "mc-name" ? "ring-4 ring-emerald-500 ring-offset-4 ring-offset-white" : ""
+                solved && currentStep.kind === "mc-name" ? "outline-4 outline-emerald-500 outline-offset-4" : ""
               }`}
             />
           </div>
@@ -519,37 +523,24 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
 
         {/* Bandeira nova: tenta adivinhar */}
         {currentStep.kind === "intro" && !introRevealed ? (
-          <form className="mt-4 sm:mt-10" onSubmit={handleIntroGuess}>
-            <div className="flex gap-2">
-              <Input
-                inputRef={inputRef}
-                variant={solved ? "correct" : "answer"}
-                type="text"
-                aria-label="País"
-                enterKeyHint="go"
-                autoComplete="off"
-                autoCorrect="off"
-                spellcheck={false}
-                placeholder="País"
-                value={typed}
-                readOnly={solved}
-                onInput={(e) => setTyped(e.currentTarget.value)}
-              />
-              <AnswerButton solved={solved} disabled={!typed.trim()} />
-            </div>
-            <div className={`mt-4 text-center ${solved ? "invisible" : ""}`}>
-              <Button
-                variant="quiet"
-                onClick={() => {
-                  setTyped("");
-                  revealIntroduction(flag.c);
-                }}
-                className="text-sm"
-              >
-                Não sei
-              </Button>
-            </div>
-          </form>
+          <TypingForm
+            inputRef={inputRef}
+            typed={typed}
+            solved={solved}
+            onInput={setTyped}
+            onSubmit={handleIntroGuess}
+          >
+            <Button
+              variant="quiet"
+              onClick={() => {
+                setTyped("");
+                revealIntroduction(flag.c);
+              }}
+              className="text-sm"
+            >
+              Não sei
+            </Button>
+          </TypingForm>
         ) : null}
 
         {/* Já conhecia */}
@@ -559,7 +550,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
 
         {/* Apresentação */}
         {currentStep.kind === "intro" && !introKnown && introRevealed ? (
-          <div className="mt-8 text-center">
+          <div className="mt-5 text-center sm:mt-6">
             <Heading>{flag.n}</Heading>
             <Explain
               target={flag.c}
@@ -567,7 +558,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
               wrongCode={introWrongGuess ? resolveCountryInputDetailed(introWrongGuess)?.code : undefined}
               note={introWrongGuess ? resolveCountryInputDetailed(introWrongGuess)?.note : undefined}
             />
-            <Button onClick={advance} className="mt-8">
+            <Button onClick={advance} className="mt-5 sm:mt-6">
               Continuar
             </Button>
           </div>
@@ -578,13 +569,13 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
           <div>
             <Heading className="text-center">{flag.n}</Heading>
             {(!feedback || feedback.correct) ? (
-              <div className="mt-8 grid grid-cols-2 gap-3">
+              <div className="mt-5 grid grid-cols-2 gap-3 sm:mt-6">
                 {currentStep.options.map((code, i) => {
                   const isTarget = code === flag.c || areIndiscernible(code, flag.c);
                   const style = !feedback
                     ? "border-stone-200 hover:border-stone-900"
                     : isTarget
-                      ? "border-emerald-600 ring-2 ring-emerald-600/20"
+                      ? "border-emerald-600 bg-emerald-50"
                       : "border-stone-100 opacity-40";
                   return (
                     <Button
@@ -592,7 +583,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
                       variant="plain"
                       disabled={Boolean(feedback)}
                       onClick={() => handleChoice(code)}
-                      className={`flex items-center justify-center rounded-2xl border-2 p-4 transition sm:p-6 ${style}`}
+                      className={`flex items-center justify-center rounded-2xl border-2 p-3 transition-colors sm:p-4 ${style}`}
                     >
                       <FlagImage code={code} size="md" alt={`Opção ${i + 1}`} />
                     </Button>
@@ -606,7 +597,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
         {/* Bandeira -> país (opções) */}
         {(currentStep.kind === "mc-name" || (currentStep.kind === "type-name" && fallbackToMc)) &&
         mcOptions && (!feedback || feedback.correct) ? (
-          <div className="mt-10 grid gap-2.5 sm:grid-cols-2">
+          <div className="mt-6 grid gap-2.5 sm:mt-7 sm:grid-cols-2">
             {mcOptions.map((code) => {
               const opt = FLAG_BY_CODE.get(code);
               if (!opt) return null;
@@ -622,7 +613,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
                   variant="plain"
                   disabled={Boolean(feedback)}
                   onClick={() => handleChoice(code)}
-                  className={`rounded-2xl border-2 px-4 py-3.5 text-left font-medium transition ${style}`}
+                  className={`rounded-2xl border-2 px-4 py-3 text-left font-medium transition-colors ${style}`}
                 >
                   {opt.n}
                 </Button>
@@ -633,41 +624,28 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
 
         {/* Digitar o nome */}
         {currentStep.kind === "type-name" && !fallbackToMc && (!feedback || feedback.correct) ? (
-          <form className="mt-4 sm:mt-10" onSubmit={handleTypingSubmit}>
-            <div className="flex gap-2">
-              <Input
-                inputRef={inputRef}
-                variant={solved ? "correct" : "answer"}
-                type="text"
-                aria-label="País"
-                enterKeyHint="go"
-                autoComplete="off"
-                autoCorrect="off"
-                spellcheck={false}
-                placeholder="País"
-                value={typed}
-                readOnly={solved}
-                onInput={(e) => setTyped(e.currentTarget.value)}
-              />
-              <AnswerButton solved={solved} disabled={!typed.trim()} />
-            </div>
-            <div className={`mt-4 flex justify-center gap-6 ${solved ? "invisible" : ""}`}>
-              <Button
-                variant="quiet"
-                onClick={() =>
-                  setFallbackToMc(
-                    shuffle([flag.c, ...pickDistractors(flag.c, 3, "smart", sessionCards, undefined, confusions[flag.c])])
-                  )
-                }
-                className="text-sm"
-              >
-                Ver opções
-              </Button>
-              <Button variant="quiet" onClick={() => handleChoice(null)} className="text-sm">
-                Não sei
-              </Button>
-            </div>
-          </form>
+          <TypingForm
+            inputRef={inputRef}
+            typed={typed}
+            solved={solved}
+            onInput={setTyped}
+            onSubmit={handleTypingSubmit}
+          >
+            <Button
+              variant="quiet"
+              onClick={() =>
+                setFallbackToMc(
+                  shuffle([flag.c, ...pickDistractors(flag.c, 3, "smart", sessionCards, undefined, confusions[flag.c])])
+                )
+              }
+              className="text-sm"
+            >
+              Ver opções
+            </Button>
+            <Button variant="quiet" onClick={() => handleChoice(null)} className="text-sm">
+              Não sei
+            </Button>
+          </TypingForm>
         ) : null}
 
         {/* "Não sei" nas questões de escolha */}
@@ -701,6 +679,46 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** Formulário de digitação compartilhado entre apresentação e revisão ativa. */
+function TypingForm({
+  inputRef,
+  typed,
+  solved,
+  onInput,
+  onSubmit,
+  children
+}: {
+  inputRef: { current: HTMLInputElement | null };
+  typed: string;
+  solved: boolean;
+  onInput: (value: string) => void;
+  onSubmit: (e: Event) => void;
+  children: ComponentChildren;
+}) {
+  return (
+    <form className="mt-4 sm:mt-6" onSubmit={onSubmit}>
+      <div className="flex gap-2">
+        <Input
+          inputRef={inputRef}
+          variant={solved ? "correct" : "answer"}
+          type="text"
+          aria-label="País"
+          enterKeyHint="go"
+          autoComplete="off"
+          autoCorrect="off"
+          spellcheck={false}
+          placeholder="País"
+          value={typed}
+          readOnly={solved}
+          onInput={(e) => onInput(e.currentTarget.value)}
+        />
+        <AnswerButton solved={solved} disabled={!typed.trim()} />
+      </div>
+      <div className={`mt-4 flex justify-center gap-6 ${solved ? "invisible" : ""}`}>{children}</div>
+    </form>
   );
 }
 
@@ -748,12 +766,12 @@ function Result({
   children?: ComponentChildren;
 }) {
   return (
-    <div className="mt-8 text-center">
+    <div className="mt-5 text-center sm:mt-6">
       <p className={`text-xl font-semibold ${skipped ? "text-stone-900" : "text-rose-700"}`}>
         {title}
       </p>
       {children}
-      <Button onClick={onNext} className="mt-8">
+      <Button onClick={onNext} className="mt-5 sm:mt-6">
         Continuar
       </Button>
     </div>
@@ -780,24 +798,24 @@ function Explain({
   const otherClue = comparison?.[1] ?? info?.otherTrait ?? (other ? flagHook(other) : undefined);
   return (
     <div className="mx-auto max-w-md">
-      {showTarget ? <FlagImage code={target} size="md" className="mt-4" /> : null}
-      {targetClue ? <p className="mt-3 text-lg leading-snug text-stone-800">{targetClue}</p> : null}
+      {showTarget ? <FlagImage code={target} size="md" className="mt-3" /> : null}
+      {targetClue ? <p className="mt-2.5 text-base leading-snug text-stone-800 sm:text-lg">{targetClue}</p> : null}
       {other ? (
-        <div className="mt-5 flex items-center gap-4 rounded-xl bg-stone-50 px-4 py-3 text-left">
-          <FlagImage code={other} size="md" className="w-24 shrink-0 sm:w-28" />
+        <div className="mt-4 flex items-center gap-3.5 rounded-xl bg-stone-50 px-4 py-2.5 text-left">
+          <FlagImage code={other} size="md" className="w-20 shrink-0 sm:w-24" />
           <div className="min-w-0">
             <p className="text-sm text-stone-600">Sua resposta</p>
             <p className="text-base font-semibold text-stone-900">{FLAG_BY_CODE.get(other)?.n}</p>
-            {otherClue ? <p className="mt-1 text-base leading-snug text-stone-600">{otherClue}</p> : null}
+            {otherClue ? <p className="mt-1 text-sm leading-snug text-stone-600 sm:text-base">{otherClue}</p> : null}
             {!comparison && namesLookAlike(target, other) ? (
               <p className="mt-1 text-sm text-stone-600">Nomes parecidos.</p>
             ) : null}
           </div>
         </div>
       ) : typed ? (
-        <p className="mt-4 wrap-break-word text-base text-stone-600 line-through">{typed}</p>
+        <p className="mt-3 wrap-break-word text-base text-stone-600 line-through">{typed}</p>
       ) : null}
-      {note ? <p className="mt-4 text-base text-stone-600">{note}</p> : null}
+      {note ? <p className="mt-3 text-base text-stone-600">{note}</p> : null}
     </div>
   );
 }

@@ -10,7 +10,8 @@ import {
   useLocation
 } from "lakebed/client";
 import type { ComponentChildren } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
+import { ensureCatalog, hydrateFromCache } from "./catalog-loader";
 import { bindOutbox, flushOutbox, usePendingAnswers } from "./outbox";
 import { AccountAction } from "./components/AccountAction";
 import { AtlasView } from "./components/AtlasView";
@@ -18,7 +19,7 @@ import { Dashboard } from "./components/Dashboard";
 import { SettingsView } from "./components/SettingsView";
 import { StudySession } from "./components/StudySession";
 import { Button, buttonClass } from "./ui/controls";
-import { FlagMark } from "./ui/icons";
+import { FlagMark, GearIcon } from "./ui/icons";
 import { cn, selectionClass } from "./ui/tokens";
 
 // Abre a conexão com o servidor das bandeiras já no carregamento, antes da primeira imagem
@@ -81,10 +82,33 @@ function formatAuthError(error: string): { text: string; isStaleCallback: boolea
 
 function SessionGate({ children }: { children: ComponentChildren }) {
   const auth = useAuth();
+  const [catalogReady, setCatalogReady] = useState(() => hydrateFromCache());
+  const [catalogError, setCatalogError] = useState(false);
+
+  function load() {
+    setCatalogError(false);
+    void ensureCatalog()
+      .then(() => setCatalogReady(true))
+      .catch(() => setCatalogError(true));
+  }
+
+  useEffect(() => {
+    if (!catalogReady) load();
+  }, [catalogReady]);
+
   if (auth.isLoading) {
     return null;
   }
   if (canAccessApp()) {
+    if (catalogError) {
+      return (
+        <main className="mx-auto max-w-md px-4 py-16 text-center">
+          <p role="alert" className="text-sm text-rose-700">Não foi possível carregar o catálogo de bandeiras.</p>
+          <Button variant="outline" size="small" className="mt-4" onClick={load}>Tentar novamente</Button>
+        </main>
+      );
+    }
+    if (!catalogReady) return null;
     return (
       <>
         <OutboxBinder />
@@ -123,8 +147,24 @@ function Header() {
 
   const navLinkClass = (active: boolean) => cn(buttonClass("pill", "compact"), selectionClass(active));
 
+  const gearLink = (
+    <Link
+      to="/ajustes"
+      aria-label="Ajustes"
+      title="Ajustes"
+      className={cn(
+        "flex size-8 items-center justify-center rounded-full transition-colors",
+        path === "/ajustes"
+          ? "bg-stone-900 text-white"
+          : "text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+      )}
+    >
+      <GearIcon />
+    </Link>
+  );
+
   return (
-    <header className="sticky top-0 z-30 border-b border-stone-100 bg-white/90 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-stone-100 bg-white/95">
       <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <div className="flex items-center gap-4 sm:gap-6">
           <Link to="/" className="flex items-center gap-2.5 text-stone-950">
@@ -144,16 +184,18 @@ function Header() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           {auth.isLoading ? null : auth.isSignedIn ? (
-            <div className="flex items-center gap-2.5">
-              <div className="flex items-center gap-2">
-                <AuthAvatar label={auth.displayName} picture={auth.picture} />
-              </div>
+            <>
+              <AuthAvatar label={auth.displayName} picture={auth.picture} />
+              {gearLink}
               <AccountAction leaving className={cn(buttonClass("quiet"), "rounded-full px-3 py-1.5 text-sm")} />
-            </div>
+            </>
           ) : (
-            <AccountAction className={buttonClass("outline", "compact")} />
+            <>
+              {gearLink}
+              <AccountAction className={buttonClass("outline", "compact")} />
+            </>
           )}
         </div>
       </div>
@@ -167,7 +209,7 @@ export function App() {
       <div className="min-h-screen bg-white text-stone-900 antialiased">
         <Header />
         <SessionGate>
-          <main className="pb-12">
+          <main className="pb-6">
             <Routes>
               <Route path="/" element={<Dashboard />} />
               <Route path="/ajustes" element={<SettingsView />} />

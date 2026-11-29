@@ -73,7 +73,7 @@ export function SettingsView() {
     <div className="mx-auto max-w-md px-4 py-10">
       <Heading size="compact">Ajustes</Heading>
 
-      <div className="mt-8 space-y-4 text-sm">
+      <div className="mt-8 flex flex-col gap-4 text-sm">
         <label className="flex items-center justify-between gap-4">
           <span className="text-stone-700">Meta diária</span>
           <select

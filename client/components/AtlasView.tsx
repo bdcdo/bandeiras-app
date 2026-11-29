@@ -8,14 +8,16 @@ import {
   type FlagCompact
 } from "../../shared/catalog";
 import {
+  applyStudyAnswer,
   cardPhase,
+  cardToTuple,
   formatIntervalPt,
   normalizarRotulo,
   type CardPhase
 } from "../../shared/srs";
 import { flagHook } from "../../shared/hooks";
-import { client } from "../api";
 import { useAppState } from "../cache";
+import { enqueueAnswer, flushOutbox } from "../outbox";
 import { FlagImage } from "./FlagImage";
 import { Dialog } from "../ui/Dialog";
 import { Button, buttonClass, CloseButton, Input } from "../ui/controls";
@@ -34,8 +36,6 @@ const PHASES: CardPhase[] = ["nova", "aprendendo", "revisando", "dominada"];
 export function AtlasView() {
   const navigate = useNavigate();
   const state = useAppState();
-  const recordReview = client.useMutation("recordReview");
-  const resetCard = client.useMutation("resetCard");
 
   const [tab, setTab] = useState<"bandeiras" | "familias">("bandeiras");
   const [search, setSearch] = useState("");
@@ -65,7 +65,10 @@ export function AtlasView() {
   async function markAsKnown(code: string) {
     setBusyCode(code);
     try {
-      await recordReview({ code, outcome: "known", tzOffsetMin: new Date().getTimezoneOffset() });
+      const at = Date.now();
+      const next = applyStudyAnswer(cards, code, "known", at);
+      enqueueAnswer({ code, outcome: "known", at, card: next[code] ? cardToTuple(next[code]) : undefined });
+      await flushOutbox();
     } finally {
       setBusyCode(null);
     }
@@ -74,7 +77,8 @@ export function AtlasView() {
   async function resetSingle(code: string) {
     setBusyCode(code);
     try {
-      await resetCard({ code });
+      enqueueAnswer({ code, outcome: "reset", card: null });
+      await flushOutbox();
     } finally {
       setBusyCode(null);
     }
@@ -149,7 +153,7 @@ export function AtlasView() {
       ) : null}
 
       {tab === "familias" ? (
-        <div className="mt-8 space-y-10">
+        <div className="mt-8 flex flex-col gap-10">
           {FAMILIES.map((fam) => (
             <section key={fam.id}>
               <div className="flex items-baseline justify-between gap-3">
