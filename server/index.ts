@@ -198,6 +198,59 @@ function labelFromAuth(auth: { isSignedIn: boolean; displayName: string }): stri
   return "Visitante";
 }
 
+// Sessão visitante jogada no celular do Bruno: transferida automaticamente ao primeiro
+// João Gabriel / João / Gabriel que entrar com conta Google.
+const FRIEND_GUEST_OWNER_ID = "guest:_GSiYKsyWTN2-q3CKBJes71egFKcshkU";
+
+function matchesFriendName(displayName: string): boolean {
+  const norm = displayName.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return /\b(joao|gabriel)\b/.test(norm);
+}
+
+async function mergeGuestIntoAccount(
+  db: {
+    profiles: {
+      update(id: string, patch: Record<string, unknown>): Promise<unknown>;
+      delete(id: string): Promise<unknown>;
+    };
+  },
+  guestProfile: ProfileRow,
+  accountProfile: ProfileRow
+) {
+  const guestErrors = decodeMistakes(guestProfile.mistakesLog ?? "");
+  const accountErrors = decodeMistakes(accountProfile.mistakesLog ?? "");
+  const todayDay = [guestProfile.todayDay, accountProfile.todayDay].sort().at(-1)!;
+  const todayProfiles = [guestProfile, accountProfile].filter((p) => p.todayDay === todayDay);
+  const ids = new Set(`${accountProfile.appliedIds ?? ""},${guestProfile.appliedIds ?? ""}`.split(",").filter(Boolean));
+  const mergedCards = mergeCardsMaps(
+    parseCardsJson(accountProfile.cardsJson),
+    parseCardsJson(guestProfile.cardsJson)
+  );
+  const now = Date.now();
+  const stats = countPhases(mergedCards, now);
+  const lastStudyDay =
+    guestProfile.lastStudyDay > accountProfile.lastStudyDay
+      ? guestProfile.lastStudyDay
+      : accountProfile.lastStudyDay;
+
+  await db.profiles.update(accountProfile.id, {
+    cardsJson: serializeCardsJson(mergedCards),
+    learnedCount: stats.learned,
+    masteredCount: stats.dominada,
+    totalReviews: accountProfile.totalReviews + guestProfile.totalReviews,
+    totalCorrect: accountProfile.totalCorrect + guestProfile.totalCorrect,
+    streakDays: Math.max(accountProfile.streakDays, guestProfile.streakDays),
+    lastStudyDay,
+    todayDay,
+    todayReviews: todayProfiles.reduce((total, row) => total + row.todayReviews, 0),
+    todayNew: todayProfiles.reduce((total, row) => total + row.todayNew, 0),
+    appliedIds: [...ids].slice(-APPLIED_IDS_KEPT).join(","),
+    mistakesLog: encodeMistakes([...accountErrors, ...guestErrors]),
+    updatedAtMs: now
+  });
+  await db.profiles.delete(guestProfile.id);
+}
+
 export default capsule({
   name: "Bandeiras — Aprenda as 193 da ONU",
   favicon: "favicon.svg",
@@ -210,38 +263,7 @@ export default capsule({
       ]);
 
       if (guestProfile && accountProfile) {
-        const guestErrors = decodeMistakes(guestProfile.mistakesLog);
-        const accountErrors = decodeMistakes(accountProfile.mistakesLog);
-        const todayDay = [guestProfile.todayDay, accountProfile.todayDay].sort().at(-1)!;
-        const todayProfiles = [guestProfile, accountProfile].filter((p) => p.todayDay === todayDay);
-        const ids = new Set(`${accountProfile.appliedIds ?? ""},${guestProfile.appliedIds ?? ""}`.split(",").filter(Boolean));
-        const mergedCards = mergeCardsMaps(
-          parseCardsJson(accountProfile.cardsJson),
-          parseCardsJson(guestProfile.cardsJson)
-        );
-        const now = Date.now();
-        const stats = countPhases(mergedCards, now);
-        const lastStudyDay =
-          guestProfile.lastStudyDay > accountProfile.lastStudyDay
-            ? guestProfile.lastStudyDay
-            : accountProfile.lastStudyDay;
-
-        await ctx.db.profiles.update(accountProfile.id, {
-          cardsJson: serializeCardsJson(mergedCards),
-          learnedCount: stats.learned,
-          masteredCount: stats.dominada,
-          totalReviews: accountProfile.totalReviews + guestProfile.totalReviews,
-          totalCorrect: accountProfile.totalCorrect + guestProfile.totalCorrect,
-          streakDays: Math.max(accountProfile.streakDays, guestProfile.streakDays),
-          lastStudyDay,
-          todayDay,
-          todayReviews: todayProfiles.reduce((total, row) => total + row.todayReviews, 0),
-          todayNew: todayProfiles.reduce((total, row) => total + row.todayNew, 0),
-          appliedIds: [...ids].slice(-APPLIED_IDS_KEPT).join(","),
-          mistakesLog: encodeMistakes([...accountErrors, ...guestErrors]),
-          updatedAtMs: now
-        });
-        await ctx.db.profiles.delete(guestProfile.id);
+        await mergeGuestIntoAccount(ctx.db, guestProfile, accountProfile);
       }
       // Se só o convidado tiver perfil, a transferência automática de userId() move a linha para a conta.
     }
@@ -606,6 +628,32 @@ export default capsule({
       }
 
       return { ok: true, resetAt };
+    }),
+
+    claimFriendGuest: mutation(async (ctx) => {
+      const identity = ctx.auth.requireSignedIn();
+      if (!matchesFriendName(identity.displayName)) return { claimed: false };
+
+      const guestProfile = await ctx.db.profiles
+        .withIndex("by_owner", (q) => q.eq("ownerId", FRIEND_GUEST_OWNER_ID))
+        .first();
+      if (!guestProfile) return { claimed: false };
+
+      const accountProfile = await ctx.db.profiles
+        .withIndex("by_owner", (q) => q.eq("ownerId", identity.userId))
+        .first();
+
+      if (accountProfile) {
+        await mergeGuestIntoAccount(ctx.db, guestProfile, accountProfile);
+      } else {
+        await ctx.db.profiles.update(guestProfile.id, {
+          ownerId: identity.userId,
+          displayName: labelFromAuth(identity),
+          updatedAtMs: Date.now()
+        });
+      }
+
+      return { claimed: true };
     })
   },
 

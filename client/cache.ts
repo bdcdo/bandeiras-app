@@ -59,6 +59,8 @@ function useLiveState() {
   return client.useQuery("getState");
 }
 
+const friendClaimTried = new Set<string>();
+
 /**
  * Progresso da pessoa: do servidor quando chega, da cópia local enquanto isso, já somando as
  * respostas que ainda estão na fila de envio. Assim a tela nunca "volta atrás" enquanto o lote
@@ -66,11 +68,20 @@ function useLiveState() {
  */
 export function useAppState() {
   const auth = useAuth();
-  const base = useCached("state", useLiveState());
+  const live = useLiveState();
+  const base = useCached("state", live);
+  const claimFriendGuest = client.useMutation("claimFriendGuest");
   const { answers } = usePendingAnswers(auth.userId ?? null);
   useEffect(() => {
     if (base?.appliedIds) forgetConfirmed(base.appliedIds);
   }, [base, answers]);
+  useEffect(() => {
+    if (!auth.isSignedIn || !auth.userId || !live || friendClaimTried.has(auth.userId)) return;
+    const norm = (live.displayName ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    if (!/\b(joao|gabriel)\b/.test(norm)) return;
+    friendClaimTried.add(auth.userId);
+    void claimFriendGuest().catch(() => friendClaimTried.delete(auth.userId!));
+  }, [auth.isSignedIn, auth.userId, live, claimFriendGuest]);
   return useMemo(() => (base ? withPending(base, answers) : base), [base, answers]);
 }
 
