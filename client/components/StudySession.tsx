@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { FAMILY_BY_ID, FLAG_BY_CODE } from "../../shared/catalog";
 import { flagComparison, flagHook } from "../../shared/hooks";
 import {
-  applyReview,
+  applyStudyAnswer,
   areIndiscernible,
   buildStudyQueue,
   DEFAULT_SETTINGS,
@@ -262,7 +262,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
   /** Grava a resposta sem bloquear a tela: atualiza na hora e põe na fila de envio em lote. */
   function saveAnswer(code: string, outcome: ReviewOutcome, answerCode?: string) {
     const answer = enqueueAnswer({ code, outcome, answerCode });
-    setSessionCards((prev) => ({ ...prev, [code]: applyReview(prev[code], outcome, answer.at) }));
+    setSessionCards((prev) => applyStudyAnswer(prev, code, outcome, answer.at, answerCode));
   }
 
   function resetStep() {

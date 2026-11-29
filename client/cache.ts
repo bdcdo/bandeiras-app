@@ -1,6 +1,6 @@
 import { useAuth } from "lakebed/client";
 import { useEffect, useMemo } from "preact/hooks";
-import { applyReview, cardPhase, computeLocalDay } from "../shared/srs";
+import { applyStudyAnswer, cardPhase, computeLocalDay } from "../shared/srs";
 import { decodeMistakes, recentMistakes } from "../shared/mistake-log";
 import { summarizeConfusions } from "../shared/mistakes";
 import { client } from "./api";
@@ -78,7 +78,7 @@ function withPending(state: AppState, pending: PendingAnswer[]) {
   const answers = pending
     .filter((p) => !applied.has(p.id) && p.at > (state.progressResetAt ?? 0))
     .sort((x, y) => x.at - y.at);
-  const cards = { ...state.cards };
+  let cards = { ...state.cards };
   const mistakes = decodeMistakes(state.mistakesLog ?? "");
   let todayReviews = state.todayReviews;
   let todayNew = state.todayNew;
@@ -89,7 +89,7 @@ function withPending(state: AppState, pending: PendingAnswer[]) {
     }
     if (a.outcome === "mistake") continue;
     const previous = cards[a.code];
-    if (!previous || previous.t < a.at) cards[a.code] = applyReview(previous, a.outcome, a.at);
+    if (!previous || previous.t < a.at) cards = applyStudyAnswer(cards, a.code, a.outcome, a.at, a.answerCode);
     if (computeLocalDay(a.at, a.tz) === computeLocalDay(now, a.tz)) {
       if (a.outcome !== "introduced") todayReviews++;
       if (cardPhase(previous) === "nova") todayNew++;

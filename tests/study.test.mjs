@@ -16,9 +16,10 @@ const { flagComparison, flagHook } = await import("../shared/hooks.ts");
 const { decodeMistakes, encodeMistakes, recentMistakes } = await import("../shared/mistake-log.ts");
 const { summarizeConfusions } = await import("../shared/mistakes.ts");
 const {
-  applyReview, areIndiscernible, buildStudyQueue, parseCardsJson, pickDistractors, prepareImageQuestion,
-  serializeCardsJson, spaceStudySteps
+  DAY_MS, RELEARN_DELAY_MS, applyReview, applyStudyAnswer, areIndiscernible, buildStudyQueue, mergeCardsMaps,
+  parseCardsJson, pickDistractors, prepareImageQuestion, selectNew, serializeCardsJson, spaceStudySteps
 } = await import("../shared/srs.ts");
+const { intervalAtRetention, nextMemory, retrievability, stability0 } = await import("../shared/fsrs.ts");
 
 const now = Date.now();
 const presented = applyReview(undefined, "introduced", now);
@@ -115,10 +116,12 @@ test("revisões vencidas e reforço sorteiam a ordem com os mesmos cartões eleg
 });
 
 test("prática livre prioriza as que ainda estão em aprendizado e completa o fluxo se houver poucas", () => {
-  const cards = Object.fromEntries(FLAGS.map(({ c }, i) => [c, { ...presented, r: i < 8 ? 1 : 5 }]));
+  const cards = Object.fromEntries(
+    FLAGS.map(({ c }, i) => [c, { ...presented, state: i < 8 ? "aprendendo" : "dominada" }])
+  );
   const firstEight = FLAGS.slice(0, 8).map(({ c }) => c);
   assert.deepEqual(new Set(codes(buildStudyQueue(cards, plan))), new Set(firstEight));
-  for (const c of firstEight.slice(1)) cards[c].r = 5;
+  for (const c of firstEight.slice(1)) cards[c].state = "dominada";
   const queue = codes(buildStudyQueue(cards, plan));
   assert.equal(new Set(queue).size, 8);
   assert.ok(queue.includes(firstEight[0]));
@@ -155,11 +158,137 @@ test("retestes e continuações respeitam a pergunta anterior, inclusive com um 
 
 test("apresentação fica registrada sem erro; o cartão preserva revisão subsegundo e formato antigo", () => {
   const taught = applyReview(undefined, "introduced", now);
-  assert.equal(taught.e, 0);
+  assert.equal(taught.lapses, 0);
+  assert.equal(taught.reps, 0);
   const reviewed = applyReview(taught, "mc_correct", now + 100);
-  assert.equal(reviewed.s, 1);
+  assert.equal(reviewed.reps, 1);
   assert.equal(parseCardsJson(serializeCardsJson({ br: reviewed })).br.t, now + 100);
   assert.equal(parseCardsJson('{"br":[2.6,1,1795910000,1796270000,1,0]}').br.t, 1795910000000);
+});
+
+const FSRS_W = [
+  0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614,
+  0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542
+];
+
+test("FSRS-6 bate com a fórmula em S0, R, intervalo e nas estabilidades de Good e Again", () => {
+  const decay = FSRS_W[20];
+  const factor = 0.9 ** (-1 / decay) - 1;
+  assert.equal(stability0(3), FSRS_W[2]);
+
+  const elapsed = 4;
+  const stability = 4;
+  const recall = (1 + (factor * elapsed) / stability) ** -decay;
+  assert.ok(Math.abs(retrievability(elapsed, stability) - recall) < 1e-6);
+  assert.ok(Math.abs(retrievability(stability, stability) - 0.9) < 1e-5);
+
+  const interval = (stability / factor) * (0.9 ** (-1 / decay) - 1);
+  assert.equal(intervalAtRetention(stability, 0.9), Math.max(1, Math.round(interval)));
+
+  const difficulty = 5;
+  const good =
+    stability *
+    (1 +
+      Math.exp(FSRS_W[8]) *
+        (11 - difficulty) *
+        stability ** -FSRS_W[9] *
+        (Math.exp((1 - recall) * FSRS_W[10]) - 1));
+  const afterGood = nextMemory({ stability, difficulty }, elapsed, 3);
+  assert.ok(Math.abs(afterGood.stability - good) < 1e-5);
+
+  const againS = 0.212;
+  const sinc = againS ** -FSRS_W[19] * Math.exp(FSRS_W[17] * (1 - 3 + FSRS_W[18]));
+  const afterAgain = nextMemory({ stability: againS, difficulty: 6.4133 }, 0, 1);
+  assert.ok(Math.abs(afterAgain.stability - againS * sinc) < 1e-5);
+  assert.ok(afterAgain.stability < againS);
+});
+
+test("migrar uma tupla de 6 números preserva o vencimento e o horário da revisão", () => {
+  const legacy = parseCardsJson('{"br":[2.6,1,1795910000,1796270000,1,0]}').br;
+  assert.equal(legacy.t, 1795910000000);
+  assert.equal(legacy.n, 1796270000000);
+  assert.equal(legacy.state, "revisando");
+  assert.equal(legacy.lapses, 0);
+  assert.equal(legacy.reps, 3);
+  assert.ok(Math.abs(legacy.stability - (legacy.n - legacy.t) / DAY_MS) < 1e-9);
+  const stored = parseCardsJson(serializeCardsJson({ br: legacy })).br;
+  assert.equal(stored.t, legacy.t);
+  assert.equal(stored.n, legacy.n);
+  assert.equal(stored.state, legacy.state);
+
+  const early = { ...legacy, state: "revisando", reps: 2, t: now - DAY_MS, n: now + 1000 };
+  const later = { ...legacy, state: "dominada", reps: 5, stability: 30, t: now - DAY_MS, n: now + 10 * DAY_MS };
+  const merged = mergeCardsMaps({ br: early }, { br: later }).br;
+  assert.equal(merged.state, "dominada");
+  assert.equal(merged.reps, 5);
+  assert.equal(merged.n, early.n);
+});
+
+test("errar o par indiscernível ou da mesma família antecipa só o vencimento", () => {
+  const base = applyReview(undefined, "known", now - 5 * DAY_MS);
+  const cards = {
+    ro: { ...base, n: now + 8 * DAY_MS },
+    td: { ...base, n: now + 8 * DAY_MS, stability: 12.5 },
+    id: { ...base, n: now + 6 * DAY_MS },
+    mc: { ...base, n: now + 6 * DAY_MS, stability: 7 },
+    br: { ...base, n: now + 9 * DAY_MS, stability: 9 }
+  };
+  const confused = applyStudyAnswer(cards, "ro", "wrong", now, "td");
+  assert.equal(confused.td.stability, 12.5);
+  assert.equal(confused.td.lapses, cards.td.lapses);
+  assert.equal(confused.td.reps, cards.td.reps);
+  assert.equal(confused.td.difficulty, cards.td.difficulty);
+  assert.equal(confused.td.n, now + RELEARN_DELAY_MS);
+  assert.equal(confused.ro.n, now + RELEARN_DELAY_MS);
+  assert.equal(confused.ro.lapses, cards.ro.lapses + 1);
+
+  const family = applyStudyAnswer(cards, "id", "wrong", now, "mc");
+  assert.equal(areIndiscernible("id", "mc"), false);
+  assert.equal(family.mc.stability, 7);
+  assert.equal(family.mc.lapses, cards.mc.lapses);
+  assert.equal(family.mc.n, now + RELEARN_DELAY_MS);
+
+  const unrelated = applyStudyAnswer(cards, "ro", "wrong", now, "br");
+  assert.equal(unrelated.br.n, cards.br.n);
+  assert.equal(unrelated.br.stability, 9);
+});
+
+test("Good aumenta o intervalo e Again no mesmo dia não usa a estabilidade longa", () => {
+  const taught = applyReview(undefined, "introduced", now);
+  const goodSoon = applyReview(taught, "correct", now + 60_000);
+  assert.ok(goodSoon.n - (now + 60_000) > taught.n - now);
+
+  const reviewed = {
+    stability: 4,
+    difficulty: 5,
+    t: now - 4 * DAY_MS,
+    n: now,
+    reps: 3,
+    lapses: 0,
+    state: "revisando"
+  };
+  const good = applyReview(reviewed, "correct", now);
+  assert.ok(good.stability > reviewed.stability);
+  assert.ok(good.n - now > reviewed.n - reviewed.t);
+
+  const again = applyReview(taught, "wrong", now + 60_000);
+  assert.equal(again.n, now + 60_000 + RELEARN_DELAY_MS);
+  const short = nextMemory({ stability: taught.stability, difficulty: taught.difficulty }, 0, 1);
+  const long = nextMemory({ stability: taught.stability, difficulty: taught.difficulty }, 4, 1);
+  assert.equal(again.stability, short.stability);
+  assert.notEqual(again.stability, long.stability);
+});
+
+test("a fila de bandeiras novas continua pedagógica e não segue o FSRS", () => {
+  const order = FLAGS.map((flag) => flag.c);
+  assert.deepEqual(selectNew(order, {}, 4), order.slice(0, 4));
+  const seen = order.slice(0, 10);
+  const heavy = Object.fromEntries(seen.map((code) => [code, { ...applyReview(undefined, "known", now), stability: 80 }]));
+  const light = Object.fromEntries(seen.map((code) => [code, applyReview(undefined, "introduced", now)]));
+  assert.deepEqual(selectNew(order, heavy, 4), selectNew(order, light, 4));
+  const intros = (cards) => codes(buildStudyQueue(cards, plan).filter((step) => step.kind === "intro"));
+  assert.deepEqual(intros(heavy), intros(light));
+  assert.deepEqual(intros({}), order.slice(0, plan.newPerSession));
 });
 
 test("a janela de 200 erros segue o horário original, conserva repetições e usa uma string curta", () => {

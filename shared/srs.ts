@@ -8,6 +8,17 @@ import {
   type FamilyInfo,
   type FlagCompact
 } from "./catalog";
+import {
+  DESIRED_RETENTION,
+  S_MIN,
+  S_MAX,
+  difficulty0,
+  intervalAtRetention,
+  nextMemory,
+  retrievability,
+  type Grade,
+  type MemoryState
+} from "./fsrs";
 
 export const DAY_MS = 86_400_000;
 
@@ -19,18 +30,20 @@ export const DAY_MS = 86_400_000;
 export const RELEARN_DELAY_MS = 10 * 60_000;
 
 export interface CardState {
-  /** Repetições acumuladas (0 = nova, <2 = aprendendo, 2..3.99 = revisando, >=4 = dominada) */
-  r: number;
-  /** Memória estimada no instante t (0..1) */
-  m: number;
+  /** Estabilidade FSRS em dias (S). O fuzz do vencimento não entra aqui. */
+  stability: number;
+  /** Dificuldade FSRS, de 1 a 10. */
+  difficulty: number;
   /** Última revisão (epoch ms) */
   t: number;
   /** Próximo vencimento (epoch ms) */
   n: number;
-  /** Acertos seguidos */
-  s: number;
-  /** Total de erros */
-  e: number;
+  /** Acertos que contaram repetição */
+  reps: number;
+  /** Lapses: Again numa carta que já estava em revisão */
+  lapses: number;
+  /** Fase pedagógica. "nova" não é gravada. */
+  state: Exclude<CardPhase, "nova">;
 }
 
 export type CardsMap = Record<string, CardState>;
@@ -51,26 +64,79 @@ export const DEFAULT_SETTINGS: UserSettings = {
   preferTyping: true
 };
 
-/** Compact JSON codec: [r, m, tMs, nSec, s, e]; versões anteriores guardavam t em segundos */
+const PHASE_RANK: Record<CardState["state"], number> = { aprendendo: 1, revisando: 2, dominada: 3 };
+
+function asPhase(value: unknown): CardState["state"] | undefined {
+  if (value === "aprendendo" || value === "revisando" || value === "dominada") return value;
+  if (value === 1) return "aprendendo";
+  if (value === 2) return "revisando";
+  if (value === 3) return "dominada";
+  return undefined;
+}
+
+function phaseFromLegacyReps(reps: number): CardState["state"] {
+  if (reps < 2) return "aprendendo";
+  if (reps < 4) return "revisando";
+  return "dominada";
+}
+
+/** D0(Good), subindo um passo amortecido em direção a 10 por erro antigo. */
+function difficultyFromLegacyErrors(errors: number): number {
+  let difficulty = difficulty0(3);
+  for (let i = 0; i < errors; i++) difficulty = Math.min(10, difficulty + (10 - difficulty) / 9);
+  return difficulty;
+}
+
+function parseLegacyCard(val: readonly unknown[]): CardState | undefined {
+  const r = Number(val[0]);
+  const storedTime = Number(val[2]);
+  const t = storedTime < 100_000_000_000 ? storedTime * 1000 : storedTime;
+  const n = Number(val[3]) * 1000;
+  const e = Math.max(0, Math.floor(Number(val[5])));
+  if (![r, t, n].every(Number.isFinite)) return undefined;
+  const scheduledDays = (n - t) / DAY_MS;
+  return {
+    stability: Math.min(S_MAX, Math.max(S_MIN, scheduledDays)),
+    difficulty: difficultyFromLegacyErrors(e),
+    t,
+    n,
+    reps: Math.max(0, Math.round(r)),
+    lapses: e,
+    state: phaseFromLegacyReps(r)
+  };
+}
+
+function parseCurrentCard(val: readonly unknown[]): CardState | undefined {
+  const stability = Number(val[0]);
+  const difficulty = Number(val[1]);
+  const t = Number(val[2]);
+  const n = Number(val[3]);
+  const reps = Math.max(0, Math.floor(Number(val[4])));
+  const lapses = Math.max(0, Math.floor(Number(val[5])));
+  const state = asPhase(val[6]);
+  if (!state || ![stability, difficulty, t, n].every(Number.isFinite)) return undefined;
+  return { stability, difficulty, t, n, reps, lapses, state };
+}
+
+/**
+ * Aceita o formato antigo [r, m, t, nSeg, s, e] e o v2
+ * [S, D, tMs, nMs, reps, lapses, estado]. t antigo em segundos continua válido.
+ */
 export function parseCardsJson(raw: string): CardsMap {
   if (!raw || raw === "{}") return {};
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const version = parsed.v;
     const out: CardsMap = {};
     for (const [code, val] of Object.entries(parsed)) {
-      if (!FLAG_BY_CODE.has(code)) continue;
-      if (Array.isArray(val) && val.length >= 6) {
-        const r = Number(val[0]);
-        const m = Number(val[1]);
-        const storedTime = Number(val[2]);
-        const t = storedTime < 100_000_000_000 ? storedTime * 1000 : storedTime;
-        const n = Number(val[3]) * 1000;
-        const s = Math.max(0, Math.floor(Number(val[4])));
-        const e = Math.max(0, Math.floor(Number(val[5])));
-        if ([r, m, t, n].every(Number.isFinite)) {
-          out[code] = { r, m, t, n, s, e };
-        }
-      }
+      if (code === "v" || !FLAG_BY_CODE.has(code) || !Array.isArray(val)) continue;
+      const card =
+        val.length >= 7 && (version === 2 || typeof val[6] === "string" || typeof val[6] === "number")
+          ? parseCurrentCard(val)
+          : val.length >= 6
+            ? parseLegacyCard(val)
+            : undefined;
+      if (card) out[code] = card;
     }
     return out;
   } catch {
@@ -79,39 +145,32 @@ export function parseCardsJson(raw: string): CardsMap {
 }
 
 export function serializeCardsJson(cards: CardsMap): string {
-  const compact: Record<string, [number, number, number, number, number, number]> = {};
+  const compact: Record<string, number | [number, number, number, number, number, number, CardState["state"]]> = { v: 2 };
   for (const [code, c] of Object.entries(cards)) {
-    if (!FLAG_BY_CODE.has(code)) continue;
+    if (!FLAG_BY_CODE.has(code) || !c || c.t <= 0) continue;
     compact[code] = [
-      Math.round(c.r * 100) / 100,
-      Math.round(c.m * 1000) / 1000,
+      Math.round(c.stability * 1e8) / 1e8,
+      Math.round(c.difficulty * 1e8) / 1e8,
       Math.round(c.t),
-      Math.round(c.n / 1000),
-      Math.max(0, Math.floor(c.s)),
-      Math.max(0, Math.floor(c.e))
+      Math.round(c.n),
+      Math.max(0, Math.floor(c.reps)),
+      Math.max(0, Math.floor(c.lapses)),
+      c.state
     ];
   }
   return JSON.stringify(compact);
 }
 
-/** Intervalo ideal em dias: 1 -> 2.2 -> 4.8 -> 10.6 -> 23.4 -> 51.5 -> 113 -> 180 */
-export function intervalDays(reps: number): number {
-  if (reps <= 0) return 0.5;
-  return Math.min(180, Math.pow(2.2, Math.max(0, reps - 1)));
-}
-
+/** Probabilidade de acerto agora, pela curva do FSRS. */
 export function memoryAt(card: CardState | undefined, nowMs: number): number {
-  if (!card || card.t <= 0) return 0;
+  if (!card || card.t <= 0 || !(card.stability > 0)) return 0;
   const elapsedDays = Math.max(0, (nowMs - card.t) / DAY_MS);
-  const iv = intervalDays(card.r);
-  return card.m * Math.pow(0.5, elapsedDays / iv);
+  return retrievability(elapsedDays, card.stability);
 }
 
 export function cardPhase(card: CardState | undefined): CardPhase {
-  if (!card || card.t <= 0) return "nova";
-  if (card.r < 2) return "aprendendo";
-  if (card.r < 4) return "revisando";
-  return "dominada";
+  if (!card || card.t <= 0 || !card.state) return "nova";
+  return card.state;
 }
 
 export function isDue(card: CardState | undefined, nowMs: number): boolean {
@@ -119,71 +178,123 @@ export function isDue(card: CardState | undefined, nowMs: number): boolean {
   return card.n <= nowMs;
 }
 
-export function applyReview(
-  prev: CardState | undefined,
-  outcome: ReviewOutcome,
-  nowMs: number
-): CardState {
-  if (outcome === "introduced") {
-    return prev ?? { r: 0.2, m: 0.25, t: nowMs, n: nowMs + RELEARN_DELAY_MS, s: 0, e: 0 };
-  }
-  if (outcome === "known") {
-    const nextR = Math.max(prev?.r ?? 0, 2.6);
-    const iv = intervalDays(nextR);
-    return {
-      r: nextR,
-      m: 1,
-      t: nowMs,
-      n: nowMs + iv * DAY_MS,
-      s: (prev?.s ?? 0) + 1,
-      e: prev?.e ?? 0
-    };
-  }
+/** Menos de um dia conta como revisão do mesmo dia: o modelo recebe elapsedDays = 0. */
+function modelElapsedDays(prevT: number, nowMs: number): number {
+  const days = (nowMs - prevT) / DAY_MS;
+  if (!Number.isFinite(days) || days < 1) return 0;
+  return days;
+}
 
-  if (!prev || prev.t <= 0 || (prev.r === 0.2 && prev.s === 0 && prev.e === 0)) {
-    if (outcome === "wrong") {
-      return { r: 0.2, m: 0.25, t: nowMs, n: nowMs + RELEARN_DELAY_MS, s: 0, e: 1 };
+const GRADE: Record<Exclude<ReviewOutcome, "introduced">, Grade> = {
+  wrong: 1,
+  mc_correct: 2,
+  correct: 3,
+  known: 4
+};
+
+function phaseAfterSuccess(stability: number, reps: number): CardState["state"] {
+  if (reps >= 4 || stability >= 21) return "dominada";
+  return "revisando";
+}
+
+/**
+ * Fuzz pequeno no vencimento, no estilo Anki, para as bandeiras não vencerem
+ * no mesmo minuto. Não altera a estabilidade.
+ */
+function fuzzedDueMs(nowMs: number, intervalDays: number): number {
+  const rounded = Math.max(1, Math.round(intervalDays));
+  let days = rounded;
+  if (rounded >= 3) {
+    let delta = 1;
+    const ranges: ReadonlyArray<readonly [number, number, number]> = [
+      [2.5, 7, 0.15],
+      [7, 20, 0.1],
+      [20, Number.POSITIVE_INFINITY, 0.05]
+    ];
+    for (const [start, end, factor] of ranges) {
+      delta += factor * Math.max(Math.min(rounded, end) - start, 0);
     }
-    const r = outcome === "correct" ? 1.15 : 0.9;
-    const iv = intervalDays(r);
-    return { r, m: 1, t: nowMs, n: nowMs + iv * DAY_MS, s: 1, e: 0 };
+    const min = Math.max(1, Math.round(rounded - delta));
+    const max = Math.max(min, Math.round(rounded + delta));
+    days = min + Math.floor(Math.random() * (max - min + 1));
   }
+  const jitterMs = Math.floor((Math.random() - 0.5) * 30 * 60_000);
+  return nowMs + days * DAY_MS + jitterMs;
+}
 
-  const memNow = memoryAt(prev, nowMs);
+function scheduleSuccess(memory: MemoryState, nowMs: number, reps: number, lapses: number): CardState {
+  return {
+    stability: memory.stability,
+    difficulty: memory.difficulty,
+    t: nowMs,
+    n: fuzzedDueMs(nowMs, intervalAtRetention(memory.stability, DESIRED_RETENTION)),
+    reps,
+    lapses,
+    state: phaseAfterSuccess(memory.stability, reps)
+  };
+}
 
-  if (outcome === "wrong") {
-    const overduePenalty = memNow < 0.5 ? Math.min(0.9, 0.35 * Math.log2(0.5 / Math.max(0.02, memNow))) : 0;
-    const nextR = Math.max(0.2, prev.r - (0.65 + overduePenalty));
+function blankMemory(): MemoryState {
+  return { stability: 0, difficulty: 0 };
+}
+
+export function applyReview(prev: CardState | undefined, outcome: ReviewOutcome, nowMs: number): CardState {
+  if (outcome === "introduced") {
+    if (prev && prev.t > 0) return prev;
+    const memory = nextMemory(blankMemory(), 0, 1);
     return {
-      r: nextR,
-      m: 0.25,
+      stability: memory.stability,
+      difficulty: memory.difficulty,
       t: nowMs,
       n: nowMs + RELEARN_DELAY_MS,
-      s: 0,
-      e: prev.e + 1
+      reps: 0,
+      lapses: 0,
+      state: "aprendendo"
     };
   }
 
-  const rawDelta = outcome === "correct" ? 1.0 : 0.78;
-  // Desconto se a revisão for muito antes do vencimento, evitando inflar o intervalo no mesmo dia
-  const elapsedHours = (nowMs - prev.t) / 3_600_000;
-  const earlyFactor =
-    elapsedHours < 6
-      ? 0.2
-      : Math.max(0.25, Math.min(1, (1 - memNow) / 0.5));
-  const delta = rawDelta * earlyFactor;
-  const nextR = Math.min(10, prev.r + delta);
-  const nextM = Math.min(1, Math.max(0.75, memNow + rawDelta * 0.6));
-  const iv = intervalDays(nextR);
-  const daysUntilDue = iv * (Math.log2(nextM / 0.5) / Math.log2(1 / 0.5));
-  return {
-    r: nextR,
-    m: nextM,
-    t: nowMs,
-    n: nowMs + Math.max(0.25, daysUntilDue) * DAY_MS,
-    s: prev.s + 1,
-    e: prev.e
-  };
+  const grade = GRADE[outcome];
+  const hasState = Boolean(prev && prev.t > 0 && prev.stability > 0 && prev.difficulty > 0);
+  if (!hasState || !prev) {
+    const memory = nextMemory(blankMemory(), 0, grade);
+    if (outcome === "wrong") {
+      return {
+        stability: memory.stability,
+        difficulty: memory.difficulty,
+        t: nowMs,
+        n: nowMs + RELEARN_DELAY_MS,
+        reps: 0,
+        lapses: 0,
+        state: "aprendendo"
+      };
+    }
+    const reps = outcome === "known" ? 2 : 1;
+    return scheduleSuccess(memory, nowMs, reps, 0);
+  }
+
+  const elapsed = modelElapsedDays(prev.t, nowMs);
+  const memory = nextMemory({ stability: prev.stability, difficulty: prev.difficulty }, elapsed, grade);
+  if (outcome === "wrong") {
+    return {
+      stability: memory.stability,
+      difficulty: memory.difficulty,
+      t: nowMs,
+      n: nowMs + RELEARN_DELAY_MS,
+      reps: prev.reps,
+      lapses: prev.lapses + (prev.state === "aprendendo" ? 0 : 1),
+      state: "aprendendo"
+    };
+  }
+  const reps = outcome === "known" ? Math.max(prev.reps + 1, 2) : prev.reps + 1;
+  return scheduleSuccess(memory, nowMs, reps, prev.lapses);
+}
+
+function cardMoreAdvanced(a: CardState, b: CardState): boolean {
+  const byPhase = PHASE_RANK[a.state] - PHASE_RANK[b.state];
+  if (byPhase !== 0) return byPhase > 0;
+  if (a.reps !== b.reps) return a.reps > b.reps;
+  if (a.stability !== b.stability) return a.stability > b.stability;
+  return a.t > b.t;
 }
 
 export function mergeCardsMaps(base: CardsMap, incoming: CardsMap): CardsMap {
@@ -192,11 +303,52 @@ export function mergeCardsMaps(base: CardsMap, incoming: CardsMap): CardsMap {
     const cur = merged[code];
     if (!cur) {
       merged[code] = inc;
-    } else if (inc.r > cur.r || (inc.r === cur.r && inc.t > cur.t)) {
-      merged[code] = inc;
+      continue;
+    }
+    const winner = cardMoreAdvanced(inc, cur) ? inc : cur;
+    const other = winner === inc ? cur : inc;
+    // O estado mais avançado fica. Um vencimento mais cedo, ainda de pé
+    // depois da última revisão desse estado, não se perde.
+    if (other.n < winner.n && other.n >= winner.t) {
+      merged[code] = { ...winner, n: other.n };
+    } else {
+      merged[code] = winner;
     }
   }
   return merged;
+}
+
+/** As duas bandeiras compartilham uma família visual curada. */
+export function sharesVisualFamily(a: string, b: string): boolean {
+  const left = FLAG_BY_CODE.get(a)?.g;
+  const right = FLAG_BY_CODE.get(b)?.g;
+  if (!left?.length || !right?.length) return false;
+  const ids = new Set(right);
+  return left.some((id) => ids.has(id));
+}
+
+/**
+ * Grava a resposta. Se o erro nomeia outra bandeira que já tem carta e é par
+ * indiscernível ou da mesma família, só antecipa o vencimento dela: a pessoa
+ * não revisou essa carta, então a estabilidade e os lapses ficam.
+ */
+export function applyStudyAnswer(
+  cards: CardsMap,
+  code: string,
+  outcome: ReviewOutcome,
+  nowMs: number,
+  answerCode?: string
+): CardsMap {
+  const next: CardsMap = { ...cards, [code]: applyReview(cards[code], outcome, nowMs) };
+  if (outcome !== "wrong") return next;
+  const named = answerCode?.trim().toLowerCase();
+  if (!named || named === code || !FLAG_BY_CODE.has(named)) return next;
+  if (!areIndiscernible(code, named) && !sharesVisualFamily(code, named)) return next;
+  const partner = next[named];
+  if (!partner || partner.t <= 0) return next;
+  const soon = nowMs + RELEARN_DELAY_MS;
+  if (partner.n <= soon) return next;
+  return { ...next, [named]: { ...partner, n: soon } };
 }
 
 export function countPhases(cards: CardsMap, nowMs: number) {
@@ -224,10 +376,14 @@ export function formatIntervalPt(dueAtMs: number, nowMs: number): string {
   if (diffHours < 1) return "ainda nesta sessão";
   if (diffHours < 20) return `em ${Math.max(1, Math.round(diffHours))}h`;
   const days = Math.round(diffHours / 24);
-  if (days === 1) return "amanhã";
+  if (days <= 1) return "amanhã";
   if (days < 30) return `em ${days} dias`;
-  const months = Math.round(days / 30);
-  return months === 1 ? "em 1 mês" : `em ${months} meses`;
+  if (days < 365) {
+    const months = Math.round(days / 30);
+    return months <= 1 ? "em 1 mês" : `em ${months} meses`;
+  }
+  const years = Math.round(days / 365);
+  return years <= 1 ? "em 1 ano" : `em ${years} anos`;
 }
 
 // ---------- Normalização de rótulo e aliases (portada de bdcdo/bandeiras) ----------
@@ -762,16 +918,16 @@ export function buildStudyQueue(cards: CardsMap, opts: SessionPlanOptions): Stud
     poolCodes?: readonly string[],
     familyId?: string
   ): StudyStep => {
-    const reps = card?.r ?? 0;
-    const isFresh = reps < 0.8;
+    const reps = card?.reps ?? 0;
+    const isFresh = !card || (card.state === "aprendendo" && reps < 1);
     const distractorMode: "easy" | "smart" = isFresh ? "easy" : "smart";
 
-    if (!forceMcKind && preferTyping && reps >= 1.8) {
+    if (!forceMcKind && preferTyping && reps >= 2) {
       return { uid: uid("type", code), code, kind: "type-name", familyId };
     }
 
     const kind: "mc-name" | "mc-flag" =
-      forceMcKind ?? (reps >= 0.8 && Math.random() < 0.4 ? "mc-flag" : "mc-name");
+      forceMcKind ?? (reps >= 1 && Math.random() < 0.4 ? "mc-flag" : "mc-name");
     const distractors = pickDistractors(
       code,
       3,
@@ -813,7 +969,7 @@ export function buildStudyQueue(cards: CardsMap, opts: SessionPlanOptions): Stud
   if (mode === "weak") {
     const weak = shuffle(FLAGS.filter((f) => {
       const c = cards[f.c];
-      return c && c.t > 0 && (c.e > 0 || c.r < 2.2 || memoryAt(c, nowMs) < 0.7);
+      return c && c.t > 0 && (c.lapses > 0 || c.state === "aprendendo" || c.reps < 2 || memoryAt(c, nowMs) < 0.7);
     })).slice(0, 10);
 
     return weak.map((f) => makeQuizStep(f.c, cards[f.c]));
@@ -904,7 +1060,7 @@ function interleaveNewAndReviews(
 
   // Reforço visual rápido (país -> bandeira) das novas bandeiras apresentadas
   for (const c of newCodes) {
-    steps.push(makeQuizStep(c, { r: 0.9, m: 0.9, t: 1, n: 1, s: 1, e: 0 }, "mc-flag"));
+    steps.push(makeQuizStep(c, { stability: 1, difficulty: 5, t: 1, n: 1, reps: 1, lapses: 0, state: "revisando" }, "mc-flag"));
   }
 
   return spaceStudySteps(steps);

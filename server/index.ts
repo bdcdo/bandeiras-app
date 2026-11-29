@@ -16,6 +16,7 @@ import { summarizeConfusions } from "../shared/mistakes";
 import { decodeMistakes, encodeMistakes, recentMistakes, LEGACY_CLEANUP_BATCH, MISTAKES_KEPT, type MistakeEntry } from "../shared/mistake-log";
 import {
   applyReview,
+  applyStudyAnswer,
   cardPhase,
   computeLocalDay,
   countPhases,
@@ -129,7 +130,7 @@ async function applyAnswers(
     .filter((a) => FLAG_BY_CODE.has(a.code) && (a.outcome === "mistake" || a.outcome === "introduced" || isOutcome(a.outcome)))
     .sort((a, b) => a.at - b.at);
 
-  const cards: CardsMap = existing ? parseCardsJson(existing.cardsJson) : {};
+  let cards: CardsMap = existing ? parseCardsJson(existing.cardsJson) : {};
   let p = {
     streakDays: existing?.streakDays ?? 0,
     lastStudyDay: existing?.lastStudyDay ?? "",
@@ -148,8 +149,8 @@ async function applyAnswers(
     applied.add(a.id);
     newIds.push(a.id);
 
+    const answerCode = typeof a.answerCode === "string" ? a.answerCode.trim().toLowerCase() : "";
     if (a.outcome === "mistake" || a.outcome === "wrong") {
-      const answerCode = typeof a.answerCode === "string" ? a.answerCode.trim().toLowerCase() : "";
       newMistakes.push({ flagCode: a.code, answerCode, atMs: a.at });
     }
     if (a.outcome === "mistake") continue;
@@ -158,7 +159,7 @@ async function applyAnswers(
     const day = computeLocalDay(a.at, typeof a.tz === "number" ? clampInt(a.tz, -840, 840) : 180);
     const prev = cards[a.code];
     const wasNew = cardPhase(prev) === "nova";
-    if (!prev || prev.t < a.at) cards[a.code] = applyReview(prev, outcome, a.at);
+    if (!prev || prev.t < a.at) cards = applyStudyAnswer(cards, a.code, outcome, a.at, answerCode || undefined);
     reviewed++;
 
     if (outcome === "introduced") {
