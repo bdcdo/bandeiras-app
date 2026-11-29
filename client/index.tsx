@@ -69,6 +69,16 @@ function OutboxBinder() {
   ) : null;
 }
 
+function formatAuthError(error: string): { text: string; isStaleCallback: boolean } {
+  if (/verifier|state mismatch|callback route mismatch/i.test(error)) {
+    return {
+      text: "O login com o Google foi interrompido antes de concluir. Clique abaixo para entrar novamente.",
+      isStaleCallback: true
+    };
+  }
+  return { text: error, isStaleCallback: false };
+}
+
 function SessionGate({ children }: { children: ComponentChildren }) {
   const auth = useAuth();
   if (auth.isLoading) {
@@ -82,23 +92,24 @@ function SessionGate({ children }: { children: ComponentChildren }) {
       </>
     );
   }
+  const err = auth.error ? formatAuthError(auth.error) : null;
   return (
     <main className="mx-auto max-w-md px-4 py-16">
       <section className="p-8 text-center">
-        {auth.error ? (
+        {err ? (
           <p role="alert" className="text-sm text-rose-700">
-            {auth.error}
+            {err.text}
           </p>
         ) : (
           <p className="text-stone-600">Entre para salvar seu progresso.</p>
         )}
         <div className="mt-5 flex flex-wrap justify-center gap-3">
-          {auth.error ? (
+          {err ? (
             <Button variant="outline" size="small" onClick={() => void retryAuth()}>
-              Tentar novamente
+              {err.isStaleCallback ? "Continuar como visitante" : "Tentar novamente"}
             </Button>
           ) : null}
-          <SignInWithGoogle className={buttonClass("primary", "small")} />
+          <SignInWithGoogle className={buttonClass("primary", "small")}>Entrar com Google</SignInWithGoogle>
         </div>
       </section>
     </main>

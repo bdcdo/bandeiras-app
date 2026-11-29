@@ -3,13 +3,13 @@ import { CloseIcon } from "./icons";
 import { cn, fieldSurface, focusRing, mutedText } from "./tokens";
 
 const buttonVariants = {
-  primary: "rounded-full bg-stone-900 font-semibold text-white transition hover:bg-stone-700 disabled:opacity-30",
-  outline: "rounded-full border border-stone-300 font-semibold text-stone-900 transition hover:bg-stone-50 disabled:opacity-50",
+  primary: "rounded-full bg-stone-900 font-semibold text-white transition-colors hover:bg-stone-700 disabled:opacity-30",
+  outline: "rounded-full border border-stone-300 font-semibold text-stone-900 transition-colors hover:bg-stone-50 disabled:opacity-50",
   quiet: mutedText,
   danger: "font-medium text-rose-800 hover:underline disabled:opacity-50 disabled:no-underline",
-  pill: "rounded-full font-medium transition",
-  chip: "inline-flex items-center gap-1.5 rounded-full border border-stone-200 px-3 py-1 text-sm text-stone-500 transition hover:border-stone-400 aria-pressed:border-stone-900 aria-pressed:text-stone-900",
-  tile: "rounded-xl p-2 transition hover:bg-stone-50",
+  pill: "rounded-full font-medium transition-colors",
+  chip: "inline-flex items-center gap-1.5 rounded-full border border-stone-200 px-3 py-1 text-sm text-stone-500 transition-colors hover:border-stone-400 aria-pressed:border-stone-900 aria-pressed:text-stone-900",
+  tile: "rounded-xl p-2 transition-colors hover:bg-stone-50",
   plain: ""
 };
 

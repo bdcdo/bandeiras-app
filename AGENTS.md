@@ -89,3 +89,8 @@ Hosted inspection is private by default. The CLI uses saved credentials. Report 
 - For claiming, domains, and other CLI commands, read the [reference](https://docs.lakebed.dev/reference/index.md).
 - For an older capsule using synchronous database calls, read the [migration guide](https://docs.lakebed.dev/database-migration/index.md).
 - For anything else, read the [docs index](https://docs.lakebed.dev/llms.txt). It lists every page and section so you can fetch only the one you need.
+
+## Project UI conventions
+
+- Use `transition-colors` (not generic `transition`) on buttons and interactive pills so state changes never animate width, layout, or opacity jumps.
+- Keep button labels stable during `busy`/loading states (do not swap to shorter/wider text like `"Aguarde…"`), and do not reset `busy` in `finally` after triggering a full-page redirect such as `signInWithGoogle()`.

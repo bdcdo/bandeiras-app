@@ -33,7 +33,7 @@ export function AccountAction({ className, leaving = false }: { className: strin
   return (
     <div className="relative">
       <Button variant="plain" className={className} disabled={busy} onClick={() => void changeAccount()}>
-        {leaving ? (busy ? "Saindo…" : "Sair") : "Entrar com Google"}
+        {leaving ? "Sair" : "Entrar com Google"}
       </Button>
       {message ? (
         <p role="alert" className="absolute right-0 z-40 mt-2 w-52 rounded-lg border border-stone-200 bg-white p-3 text-sm text-rose-800">
