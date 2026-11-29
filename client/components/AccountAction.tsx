@@ -1,6 +1,7 @@
 import { signInWithGoogle, signOut } from "lakebed/client";
 import { useState } from "preact/hooks";
 import { flushOutbox } from "../outbox";
+import { Button } from "../ui/controls";
 
 export function AccountAction({ className, leaving = false }: { className: string; leaving?: boolean }) {
   const [busy, setBusy] = useState(false);
@@ -25,9 +26,9 @@ export function AccountAction({ className, leaving = false }: { className: strin
 
   return (
     <div className="relative">
-      <button type="button" className={className} disabled={busy} onClick={() => void changeAccount()}>
+      <Button variant="plain" className={className} disabled={busy} onClick={() => void changeAccount()}>
         {busy ? "Aguarde…" : leaving ? "Sair" : "Entrar com Google"}
-      </button>
+      </Button>
       {message ? (
         <p role="alert" className="absolute right-0 z-40 mt-2 w-52 rounded-lg border border-stone-200 bg-white p-3 text-sm text-rose-800">
           {message}

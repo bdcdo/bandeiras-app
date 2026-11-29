@@ -1,5 +1,5 @@
 import {
-  FAMILIES,
+  CATALOG_EXTRAS,
   FAMILY_BY_ID,
   FLAG_BY_CODE,
   FLAGS,
@@ -9,367 +9,15 @@ import {
   type FlagCompact
 } from "./catalog";
 import {
-  DESIRED_RETENTION,
-  S_MIN,
-  S_MAX,
-  difficulty0,
-  intervalAtRetention,
-  nextMemory,
-  retrievability,
-  type Grade,
-  type MemoryState
-} from "./fsrs";
+  cardPhase,
+  getIndiscerniblePartners,
+  isDue,
+  memoryAt,
+  type CardsMap,
+  type CardState
+} from "./cards";
 
-export const DAY_MS = 86_400_000;
-
-/**
- * Depois de um erro, a bandeira só volta a vencer em 10 minutos. Na mesma sessão,
- * o reteste dela vem algumas perguntas depois (ver RETEST_GAP no cliente), dando
- * tempo de esquecer um pouco antes de tentar de novo.
- */
-export const RELEARN_DELAY_MS = 10 * 60_000;
-
-export interface CardState {
-  /** Estabilidade FSRS em dias (S). O fuzz do vencimento não entra aqui. */
-  stability: number;
-  /** Dificuldade FSRS, de 1 a 10. */
-  difficulty: number;
-  /** Última revisão (epoch ms) */
-  t: number;
-  /** Próximo vencimento (epoch ms) */
-  n: number;
-  /** Acertos que contaram repetição */
-  reps: number;
-  /** Lapses: Again numa carta que já estava em revisão */
-  lapses: number;
-  /** Fase pedagógica. "nova" não é gravada. */
-  state: Exclude<CardPhase, "nova">;
-}
-
-export type CardsMap = Record<string, CardState>;
-
-export type CardPhase = "nova" | "aprendendo" | "revisando" | "dominada";
-
-export type ReviewOutcome = "correct" | "mc_correct" | "wrong" | "known" | "introduced";
-
-export interface UserSettings {
-  dailyGoal: number;
-  newPerSession: number;
-  preferTyping: boolean;
-}
-
-export const DEFAULT_SETTINGS: UserSettings = {
-  dailyGoal: 12,
-  newPerSession: 4,
-  preferTyping: true
-};
-
-const PHASE_RANK: Record<CardState["state"], number> = { aprendendo: 1, revisando: 2, dominada: 3 };
-
-function asPhase(value: unknown): CardState["state"] | undefined {
-  if (value === "aprendendo" || value === "revisando" || value === "dominada") return value;
-  if (value === 1) return "aprendendo";
-  if (value === 2) return "revisando";
-  if (value === 3) return "dominada";
-  return undefined;
-}
-
-function phaseFromLegacyReps(reps: number): CardState["state"] {
-  if (reps < 2) return "aprendendo";
-  if (reps < 4) return "revisando";
-  return "dominada";
-}
-
-/** D0(Good), subindo um passo amortecido em direção a 10 por erro antigo. */
-function difficultyFromLegacyErrors(errors: number): number {
-  let difficulty = difficulty0(3);
-  for (let i = 0; i < errors; i++) difficulty = Math.min(10, difficulty + (10 - difficulty) / 9);
-  return difficulty;
-}
-
-function parseLegacyCard(val: readonly unknown[]): CardState | undefined {
-  const r = Number(val[0]);
-  const storedTime = Number(val[2]);
-  const t = storedTime < 100_000_000_000 ? storedTime * 1000 : storedTime;
-  const n = Number(val[3]) * 1000;
-  const e = Math.max(0, Math.floor(Number(val[5])));
-  if (![r, t, n].every(Number.isFinite)) return undefined;
-  const scheduledDays = (n - t) / DAY_MS;
-  return {
-    stability: Math.min(S_MAX, Math.max(S_MIN, scheduledDays)),
-    difficulty: difficultyFromLegacyErrors(e),
-    t,
-    n,
-    reps: Math.max(0, Math.round(r)),
-    lapses: e,
-    state: phaseFromLegacyReps(r)
-  };
-}
-
-function parseCurrentCard(val: readonly unknown[]): CardState | undefined {
-  const stability = Number(val[0]);
-  const difficulty = Number(val[1]);
-  const t = Number(val[2]);
-  const n = Number(val[3]);
-  const reps = Math.max(0, Math.floor(Number(val[4])));
-  const lapses = Math.max(0, Math.floor(Number(val[5])));
-  const state = asPhase(val[6]);
-  if (!state || ![stability, difficulty, t, n].every(Number.isFinite)) return undefined;
-  return { stability, difficulty, t, n, reps, lapses, state };
-}
-
-/**
- * Aceita o formato antigo [r, m, t, nSeg, s, e] e o v2
- * [S, D, tMs, nMs, reps, lapses, estado]. t antigo em segundos continua válido.
- */
-export function parseCardsJson(raw: string): CardsMap {
-  if (!raw || raw === "{}") return {};
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const version = parsed.v;
-    const out: CardsMap = {};
-    for (const [code, val] of Object.entries(parsed)) {
-      if (code === "v" || !FLAG_BY_CODE.has(code) || !Array.isArray(val)) continue;
-      const card =
-        val.length >= 7 && (version === 2 || typeof val[6] === "string" || typeof val[6] === "number")
-          ? parseCurrentCard(val)
-          : val.length >= 6
-            ? parseLegacyCard(val)
-            : undefined;
-      if (card) out[code] = card;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function serializeCardsJson(cards: CardsMap): string {
-  const compact: Record<string, number | [number, number, number, number, number, number, CardState["state"]]> = { v: 2 };
-  for (const [code, c] of Object.entries(cards)) {
-    if (!FLAG_BY_CODE.has(code) || !c || c.t <= 0) continue;
-    compact[code] = [
-      Math.round(c.stability * 1e8) / 1e8,
-      Math.round(c.difficulty * 1e8) / 1e8,
-      Math.round(c.t),
-      Math.round(c.n),
-      Math.max(0, Math.floor(c.reps)),
-      Math.max(0, Math.floor(c.lapses)),
-      c.state
-    ];
-  }
-  return JSON.stringify(compact);
-}
-
-/** Probabilidade de acerto agora, pela curva do FSRS. */
-export function memoryAt(card: CardState | undefined, nowMs: number): number {
-  if (!card || card.t <= 0 || !(card.stability > 0)) return 0;
-  const elapsedDays = Math.max(0, (nowMs - card.t) / DAY_MS);
-  return retrievability(elapsedDays, card.stability);
-}
-
-export function cardPhase(card: CardState | undefined): CardPhase {
-  if (!card || card.t <= 0 || !card.state) return "nova";
-  return card.state;
-}
-
-export function isDue(card: CardState | undefined, nowMs: number): boolean {
-  if (!card || card.t <= 0) return false;
-  return card.n <= nowMs;
-}
-
-/** Menos de um dia conta como revisão do mesmo dia: o modelo recebe elapsedDays = 0. */
-function modelElapsedDays(prevT: number, nowMs: number): number {
-  const days = (nowMs - prevT) / DAY_MS;
-  if (!Number.isFinite(days) || days < 1) return 0;
-  return days;
-}
-
-const GRADE: Record<Exclude<ReviewOutcome, "introduced">, Grade> = {
-  wrong: 1,
-  mc_correct: 2,
-  correct: 3,
-  known: 4
-};
-
-function phaseAfterSuccess(stability: number, reps: number): CardState["state"] {
-  if (reps >= 4 || stability >= 21) return "dominada";
-  return "revisando";
-}
-
-/**
- * Fuzz pequeno no vencimento, no estilo Anki, para as bandeiras não vencerem
- * no mesmo minuto. Não altera a estabilidade.
- */
-function fuzzedDueMs(nowMs: number, intervalDays: number): number {
-  const rounded = Math.max(1, Math.round(intervalDays));
-  let days = rounded;
-  if (rounded >= 3) {
-    let delta = 1;
-    const ranges: ReadonlyArray<readonly [number, number, number]> = [
-      [2.5, 7, 0.15],
-      [7, 20, 0.1],
-      [20, Number.POSITIVE_INFINITY, 0.05]
-    ];
-    for (const [start, end, factor] of ranges) {
-      delta += factor * Math.max(Math.min(rounded, end) - start, 0);
-    }
-    const min = Math.max(1, Math.round(rounded - delta));
-    const max = Math.max(min, Math.round(rounded + delta));
-    days = min + Math.floor(Math.random() * (max - min + 1));
-  }
-  const jitterMs = Math.floor((Math.random() - 0.5) * 30 * 60_000);
-  return nowMs + days * DAY_MS + jitterMs;
-}
-
-function scheduleSuccess(memory: MemoryState, nowMs: number, reps: number, lapses: number): CardState {
-  return {
-    stability: memory.stability,
-    difficulty: memory.difficulty,
-    t: nowMs,
-    n: fuzzedDueMs(nowMs, intervalAtRetention(memory.stability, DESIRED_RETENTION)),
-    reps,
-    lapses,
-    state: phaseAfterSuccess(memory.stability, reps)
-  };
-}
-
-function blankMemory(): MemoryState {
-  return { stability: 0, difficulty: 0 };
-}
-
-export function applyReview(prev: CardState | undefined, outcome: ReviewOutcome, nowMs: number): CardState {
-  if (outcome === "introduced") {
-    if (prev && prev.t > 0) return prev;
-    const memory = nextMemory(blankMemory(), 0, 1);
-    return {
-      stability: memory.stability,
-      difficulty: memory.difficulty,
-      t: nowMs,
-      n: nowMs + RELEARN_DELAY_MS,
-      reps: 0,
-      lapses: 0,
-      state: "aprendendo"
-    };
-  }
-
-  const grade = GRADE[outcome];
-  const hasState = Boolean(prev && prev.t > 0 && prev.stability > 0 && prev.difficulty > 0);
-  if (!hasState || !prev) {
-    const memory = nextMemory(blankMemory(), 0, grade);
-    if (outcome === "wrong") {
-      return {
-        stability: memory.stability,
-        difficulty: memory.difficulty,
-        t: nowMs,
-        n: nowMs + RELEARN_DELAY_MS,
-        reps: 0,
-        lapses: 0,
-        state: "aprendendo"
-      };
-    }
-    const reps = outcome === "known" ? 2 : 1;
-    return scheduleSuccess(memory, nowMs, reps, 0);
-  }
-
-  const elapsed = modelElapsedDays(prev.t, nowMs);
-  const memory = nextMemory({ stability: prev.stability, difficulty: prev.difficulty }, elapsed, grade);
-  if (outcome === "wrong") {
-    return {
-      stability: memory.stability,
-      difficulty: memory.difficulty,
-      t: nowMs,
-      n: nowMs + RELEARN_DELAY_MS,
-      reps: prev.reps,
-      lapses: prev.lapses + (prev.state === "aprendendo" ? 0 : 1),
-      state: "aprendendo"
-    };
-  }
-  const reps = outcome === "known" ? Math.max(prev.reps + 1, 2) : prev.reps + 1;
-  return scheduleSuccess(memory, nowMs, reps, prev.lapses);
-}
-
-function cardMoreAdvanced(a: CardState, b: CardState): boolean {
-  const byPhase = PHASE_RANK[a.state] - PHASE_RANK[b.state];
-  if (byPhase !== 0) return byPhase > 0;
-  if (a.reps !== b.reps) return a.reps > b.reps;
-  if (a.stability !== b.stability) return a.stability > b.stability;
-  return a.t > b.t;
-}
-
-export function mergeCardsMaps(base: CardsMap, incoming: CardsMap): CardsMap {
-  const merged: CardsMap = { ...base };
-  for (const [code, inc] of Object.entries(incoming)) {
-    const cur = merged[code];
-    if (!cur) {
-      merged[code] = inc;
-      continue;
-    }
-    const winner = cardMoreAdvanced(inc, cur) ? inc : cur;
-    const other = winner === inc ? cur : inc;
-    // O estado mais avançado fica. Um vencimento mais cedo, ainda de pé
-    // depois da última revisão desse estado, não se perde.
-    if (other.n < winner.n && other.n >= winner.t) {
-      merged[code] = { ...winner, n: other.n };
-    } else {
-      merged[code] = winner;
-    }
-  }
-  return merged;
-}
-
-/** As duas bandeiras compartilham uma família visual curada. */
-export function sharesVisualFamily(a: string, b: string): boolean {
-  const left = FLAG_BY_CODE.get(a)?.g;
-  const right = FLAG_BY_CODE.get(b)?.g;
-  if (!left?.length || !right?.length) return false;
-  const ids = new Set(right);
-  return left.some((id) => ids.has(id));
-}
-
-/**
- * Grava a resposta. Se o erro nomeia outra bandeira que já tem carta e é par
- * indiscernível ou da mesma família, só antecipa o vencimento dela: a pessoa
- * não revisou essa carta, então a estabilidade e os lapses ficam.
- */
-export function applyStudyAnswer(
-  cards: CardsMap,
-  code: string,
-  outcome: ReviewOutcome,
-  nowMs: number,
-  answerCode?: string
-): CardsMap {
-  const next: CardsMap = { ...cards, [code]: applyReview(cards[code], outcome, nowMs) };
-  if (outcome !== "wrong") return next;
-  const named = answerCode?.trim().toLowerCase();
-  if (!named || named === code || !FLAG_BY_CODE.has(named)) return next;
-  if (!areIndiscernible(code, named) && !sharesVisualFamily(code, named)) return next;
-  const partner = next[named];
-  if (!partner || partner.t <= 0) return next;
-  const soon = nowMs + RELEARN_DELAY_MS;
-  if (partner.n <= soon) return next;
-  return { ...next, [named]: { ...partner, n: soon } };
-}
-
-export function countPhases(cards: CardsMap, nowMs: number) {
-  let aprendendo = 0;
-  let revisando = 0;
-  let dominada = 0;
-  let dueCount = 0;
-
-  for (const flag of FLAGS) {
-    const c = cards[flag.c];
-    const phase = cardPhase(c);
-    if (phase === "aprendendo") aprendendo++;
-    else if (phase === "revisando") revisando++;
-    else if (phase === "dominada") dominada++;
-    if (isDue(c, nowMs)) dueCount++;
-  }
-
-  const learned = aprendendo + revisando + dominada;
-  const novas = FLAGS.length - learned;
-  return { novas, aprendendo, revisando, dominada, learned, dueCount };
-}
+export * from "./cards";
 
 export function formatIntervalPt(dueAtMs: number, nowMs: number): string {
   const diffHours = Math.max(0, (dueAtMs - nowMs) / 3_600_000);
@@ -416,19 +64,7 @@ export function normalizarRotulo(texto: string): string {
  * Nomes antigos ou populares que valem como resposta, com a explicação do nome
  * preferido hoje. Aparecem como nota quando a pessoa usa um deles.
  */
-const NAME_NOTES: readonly { code: string; name: string; note: string }[] = [
-  { code: "cz", name: "Tchecoslováquia", note: "A Tchecoslováquia se dividiu em 1993 em Tchéquia e Eslováquia. A Tchéquia ficou com a bandeira antiga; o nome hoje é Tchéquia (ou República Tcheca)." },
-  { code: "mm", name: "Birmânia", note: "Birmânia é o nome antigo. Desde 1989 o país se chama Mianmar, e a bandeira atual é de 2010." },
-  { code: "sz", name: "Suazilândia", note: "Suazilândia é o nome antigo. Desde 2018 o país se chama Essuatíni." },
-  { code: "mk", name: "Macedônia", note: "Desde 2019 o nome oficial é Macedônia do Norte." },
-  { code: "cd", name: "Zaire", note: "Zaire foi o nome da República Democrática do Congo de 1971 a 1997, com outra bandeira." },
-  { code: "lk", name: "Ceilão", note: "Ceilão é o nome antigo. Desde 1972 o país se chama Sri Lanka." },
-  { code: "ir", name: "Pérsia", note: "Pérsia é o nome antigo. Desde 1935 o país se chama Irã." },
-  { code: "th", name: "Sião", note: "Sião é o nome antigo. Desde 1939 o país se chama Tailândia." },
-  { code: "bj", name: "Daomé", note: "Daomé é o nome antigo. Desde 1975 o país se chama Benin." },
-  { code: "bf", name: "Alto Volta", note: "Alto Volta é o nome antigo. Desde 1984 o país se chama Burquina Faso." },
-  { code: "kh", name: "Kampuchea", note: "Kampuchea foi o nome oficial nos anos 1970 e 80; hoje é Camboja." }
-];
+const NAME_NOTES = CATALOG_EXTRAS.nameNotes;
 
 const LABEL_NOTES: ReadonlyMap<string, string> = new Map(
   NAME_NOTES.map((n) => [normalizarRotulo(n.name), n.note])
@@ -537,21 +173,6 @@ export function namesLookAlike(a: string, b: string): boolean {
 
 // ---------- Pares indiscerníveis & traços distintivos ----------
 
-export function getIndiscerniblePartners(code: string): string[] {
-  const out = new Set<string>();
-  for (const fam of FAMILIES) {
-    for (const [a, b] of fam.pares ?? []) {
-      if (a === code) out.add(b);
-      if (b === code) out.add(a);
-    }
-  }
-  return [...out];
-}
-
-export function areIndiscernible(a: string, b: string): boolean {
-  return getIndiscerniblePartners(a).includes(b);
-}
-
 export interface DistinctiveInfo {
   familyName: string;
   targetTrait: string;
@@ -626,75 +247,10 @@ export function getLearnedFamilySiblings(code: string, cards: CardsMap): { flag:
  * Grupos de bandeiras que se confundem pelo desenho. Dentro de cada grupo, todas tendem a
  * aparecer juntas nas opções, para a múltipla escolha cobrar justamente a diferença.
  */
-const FLAG_LOOKALIKES: readonly (readonly string[])[] = [
-  ["si", "sk", "ru", "rs"], // tricolores eslavos com brasão
-  ["hr", "py", "rs"],
-  ["id", "mc", "pl"],
-  ["ro", "td", "ad", "md"],
-  ["ie", "ci", "it"],
-  ["in", "ne"],
-  ["au", "nz", "tv"],
-  ["nl", "lu"],
-  ["co", "ec", "ve"],
-  ["ml", "gn", "sn", "cm"],
-  ["at", "lv", "lb"],
-  ["no", "is", "dk"],
-  ["se", "fi"],
-  ["us", "lr", "my"],
-  ["iq", "eg", "ye"],
-  ["qa", "bh"],
-  ["ht", "li"],
-  ["hn", "ni", "sv", "gt"],
-  ["gh", "bo", "lt", "et"],
-  ["jo", "sd", "kw", "ae", "ss"],
-  ["be", "de"],
-  ["cr", "th"],
-  ["mx", "it"],
-  ["hu", "bg", "ir", "tj"],
-  ["tz", "cg", "na"],
-  ["ke", "ss", "mw"],
-  ["tt", "kn"],
-  ["tr", "tn"],
-  ["pk", "mr", "tm"],
-  ["bd", "jp", "pw"],
-  ["cz", "ph", "cu"],
-  ["ga", "sl"],
-  ["bj", "gw", "mg"],
-  ["al", "me"],
-  ["ua", "pw"],
-  ["so", "fm"],
-  ["dz", "ly", "az"],
-  ["kh", "la", "kp", "cr", "th"],
-  ["kr", "jp", "bd", "pw"],
-  ["cd", "tz", "na", "sb"],
-  ["cg", "tz", "kn", "tt"],
-  ["ba", "bb", "ua", "pw"],
-  ["cn", "vn", "ma", "tr"],
-  ["no", "is", "dk", "fi", "se"],
-  ["gb", "au", "nz", "fj"],
-  ["pt", "by", "mg"],
-  ["sl", "gm", "ga", "uz"],
-  ["ae", "kw", "jo", "sd"]
-];
+const FLAG_LOOKALIKES = CATALOG_EXTRAS.flagLookalikes;
 
 /** Grupos de países cujos NOMES se confundem (útil quando as opções são nomes). */
-const NAME_LOOKALIKES: readonly (readonly string[])[] = [
-  ["si", "sk"],
-  ["ne", "ng"],
-  ["at", "au"],
-  ["gn", "gw", "gq", "pg"],
-  ["dm", "do"],
-  ["cg", "cd"],
-  ["ir", "iq"],
-  ["mr", "mu"],
-  ["gm", "zm"],
-  ["se", "ch"],
-  ["lv", "lt"],
-  ["ml", "mt", "mw", "mv"],
-  ["kg", "kz", "tj", "tm", "uz"],
-  ["sd", "ss"],
-  ["kr", "kp"]
-];
+const NAME_LOOKALIKES = CATALOG_EXTRAS.nameLookalikes;
 
 /** Para cada bandeira: as clássicas com que se confunde, com peso (quantos grupos dividem). */
 function buildPartners(nameWeight: number): ReadonlyMap<string, ReadonlyMap<string, number>> {
@@ -880,6 +436,7 @@ export interface SessionPlanOptions {
   stageId?: number;
   singleCode?: string;
   singleKind?: "mc-name" | "mc-flag";
+  previousCode?: string;
   /** Confusões anteriores da pessoa: bandeira -> bandeiras com que ela já a trocou. */
   confusions?: Readonly<Record<string, readonly string[]>>;
   /** Palpites da pessoa, do mais frequente ao menos frequente. */
@@ -992,7 +549,7 @@ export function buildStudyQueue(cards: CardsMap, opts: SessionPlanOptions): Stud
 
   if (mode === "extra-new") {
     const nextNew = selectNew(FLAGS.map((f) => f.c), cards, newPerSession, opts.suggested);
-    return interleaveNewAndReviews(nextNew, [], cards, makeQuizStep, uid);
+    if (nextNew.length) return interleaveNewAndReviews(nextNew, [], cards, makeQuizStep, uid);
   }
 
   // Modo padrão: "daily"
@@ -1006,8 +563,8 @@ export function buildStudyQueue(cards: CardsMap, opts: SessionPlanOptions): Stud
   );
 
   // Mantém o estudo contínuo após ver todas. A prática livre dá prioridade a quem ainda está aprendendo.
-  if (due.length === 0 && nextNew.length === 0) {
-    const seen = shuffle(FLAGS.filter((f) => cards[f.c]?.t));
+  if (nextNew.length === 0 && (due.length === 0 || (due.length === 1 && due[0] === opts.previousCode))) {
+    const seen = shuffle(FLAGS.filter((f) => cards[f.c]?.t && f.c !== opts.previousCode));
     const inProgress = seen.filter((f) => cardPhase(cards[f.c]) !== "dominada");
     const mastered = seen.filter((f) => cardPhase(cards[f.c]) === "dominada");
     const upcoming = shuffle([...inProgress, ...mastered].slice(0, 8));
@@ -1076,20 +633,3 @@ export const PLACEMENT_CODES: readonly string[] = [
   "bw", "pw"  // Etapa 6
 ];
 
-export function computeLocalDay(nowMs: number, tzOffsetMin = 180): string {
-  // Virada às 4h da manhã para quem estuda de madrugada contar no mesmo dia
-  const shifted = new Date(nowMs - (tzOffsetMin + 240) * 60_000);
-  const y = shifted.getUTCFullYear();
-  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(shifted.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-export function isConsecutiveDay(prevDay: string, currentDay: string): boolean {
-  if (!prevDay || !currentDay || prevDay === currentDay) return false;
-  const a = Date.parse(`${prevDay}T12:00:00Z`);
-  const b = Date.parse(`${currentDay}T12:00:00Z`);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
-  const diffDays = Math.round((b - a) / DAY_MS);
-  return diffDays === 1;
-}

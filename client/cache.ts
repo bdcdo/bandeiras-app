@@ -11,7 +11,8 @@ import { forgetConfirmed, usePendingAnswers, type PendingAnswer } from "./outbox
  * na hora com ela e é substituída pelo dado do servidor assim que ele chega. Sem armazenamento
  * disponível (aba anônima, bloqueio), tudo funciona igual, só sem o atalho.
  */
-const PREFIX = "bandeiras:v1";
+// v2: cartões no formato FSRS. Cópias v1 (formato antigo) são ignoradas.
+const PREFIX = "bandeiras:v2";
 
 export function readLocal<T>(key: string): T | undefined {
   try {

@@ -17,6 +17,10 @@ import { flagHook } from "../../shared/hooks";
 import { client } from "../api";
 import { useAppState } from "../cache";
 import { FlagImage } from "./FlagImage";
+import { Dialog } from "../ui/Dialog";
+import { Button, buttonClass, CloseButton, Input } from "../ui/controls";
+import { Heading } from "../ui/feedback";
+import { cn, mutedText, selectionClass } from "../ui/tokens";
 
 const PHASE_META: Record<CardPhase, { label: string; dot: string }> = {
   nova: { label: "Nova", dot: "bg-stone-200" },
@@ -76,62 +80,57 @@ export function AtlasView() {
     }
   }
 
-  const tabBtn = (active: boolean) =>
-    `rounded-full px-4 py-1.5 text-sm font-medium transition ${
-      active ? "bg-stone-900 text-white" : "text-stone-500 hover:text-stone-900"
-    }`;
-  const chip = (active: boolean) =>
-    `inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm transition ${
-      active ? "border-stone-900 text-stone-900" : "border-stone-200 text-stone-500 hover:border-stone-400"
-    }`;
+  const tabBtn = (active: boolean) => cn(buttonClass("pill"), "px-4 py-1.5 text-sm", selectionClass(active));
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:py-12">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-3xl font-semibold tracking-tight text-stone-900">Atlas</h1>
+        <Heading>Atlas</Heading>
         <div className="flex gap-1">
-          <button type="button" onClick={() => setTab("bandeiras")} className={tabBtn(tab === "bandeiras")}>
+          <Button variant="plain" aria-pressed={tab === "bandeiras"} onClick={() => setTab("bandeiras")} className={tabBtn(tab === "bandeiras")}>
             Todas
-          </button>
-          <button type="button" onClick={() => setTab("familias")} className={tabBtn(tab === "familias")}>
+          </Button>
+          <Button variant="plain" aria-pressed={tab === "familias"} onClick={() => setTab("familias")} className={tabBtn(tab === "familias")}>
             Parecidas
-          </button>
+          </Button>
         </div>
       </div>
 
       {tab === "bandeiras" ? (
         <div className="mt-6">
-          <input
+          <Input
             type="search"
+            variant="search"
+            aria-label="Buscar país"
             value={search}
             onInput={(e) => setSearch(e.currentTarget.value)}
             placeholder="Buscar país"
-            className="w-full rounded-full border border-stone-300 bg-white px-5 py-2.5 text-base text-stone-900 outline-none placeholder:text-stone-400 focus:border-stone-900"
+            className="w-full"
           />
           <div className="mt-3 flex flex-wrap gap-2">
-            <button type="button" onClick={() => setPhaseFilter("all")} className={chip(phaseFilter === "all")}>
+            <Button variant="chip" aria-pressed={phaseFilter === "all"} onClick={() => setPhaseFilter("all")}>
               Todas
-            </button>
+            </Button>
             {PHASES.map((ph) => (
-              <button
+              <Button
                 key={ph}
-                type="button"
+                variant="chip"
+                aria-pressed={phaseFilter === ph}
                 onClick={() => setPhaseFilter(phaseFilter === ph ? "all" : ph)}
-                className={chip(phaseFilter === ph)}
               >
                 <span className={`h-2 w-2 rounded-full ${PHASE_META[ph].dot}`} />
                 {PHASE_META[ph].label}
-              </button>
+              </Button>
             ))}
           </div>
 
           <div className="mt-8 grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
             {filteredFlags.map((flag) => (
-              <button
+              <Button
                 key={flag.c}
-                type="button"
+                variant="tile"
                 onClick={() => setSelectedCode(flag.c)}
-                className="group flex flex-col items-center rounded-xl p-2 text-center transition hover:bg-stone-50"
+                className="group flex flex-col items-center text-center"
               >
                 <span className="flex h-16 items-center">
                   <FlagImage code={flag.c} size="md" />
@@ -140,7 +139,7 @@ export function AtlasView() {
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${PHASE_META[cardPhase(cards[flag.c])].dot}`} />
                   <span>{flag.n}</span>
                 </span>
-              </button>
+              </Button>
             ))}
           </div>
           {filteredFlags.length === 0 ? (
@@ -155,10 +154,7 @@ export function AtlasView() {
             <section key={fam.id}>
               <div className="flex items-baseline justify-between gap-3">
                 <h2 className="font-semibold text-stone-900">{fam.nome}</h2>
-                <Link
-                  to={`/estudar/familia/${fam.id}`}
-                  className="text-sm font-medium text-stone-500 hover:text-stone-900"
-                >
+                <Link to={`/estudar/familia/${fam.id}`} className={cn(mutedText, "text-sm font-medium")}>
                   Treinar
                 </Link>
               </div>
@@ -167,16 +163,16 @@ export function AtlasView() {
                   const f = FLAG_BY_CODE.get(code);
                   if (!f) return null;
                   return (
-                    <button
+                    <Button
                       key={code}
-                      type="button"
+                      variant="tile"
                       onClick={() => setSelectedCode(code)}
-                      className="flex flex-col items-start rounded-xl p-2 text-left transition hover:bg-stone-50"
+                      className="flex flex-col items-start text-left"
                     >
                       <FlagImage code={code} size="md" />
                       <span className="mt-2 text-sm font-medium text-stone-900">{f.n}</span>
                       <span className="text-xs text-stone-500">{fam.traco[code]}</span>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -186,32 +182,16 @@ export function AtlasView() {
       ) : null}
 
       {selectedFlag ? (
-        <div
-          className="fixed inset-0 z-40 flex items-end justify-center bg-stone-900/40 sm:items-center sm:p-4"
-          onClick={() => setSelectedCode(null)}
-        >
-          <div
-            role="dialog"
-            aria-label={selectedFlag.n}
-            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-6 shadow-xl sm:rounded-3xl"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <Dialog label={selectedFlag.n} onDismiss={() => setSelectedCode(null)}>
             <div className="flex justify-end">
-              <button
-                type="button"
-                aria-label="Fechar"
-                onClick={() => setSelectedCode(null)}
-                className="-mr-2 -mt-2 rounded-full px-2 py-1 text-lg leading-none text-stone-400 hover:text-stone-900"
-              >
-                ✕
-              </button>
+              <CloseButton aria-label="Fechar" onClick={() => setSelectedCode(null)} className="-mr-2 -mt-2" />
             </div>
             <div className="flex justify-center">
               <FlagImage code={selectedFlag.c} size="lg" />
             </div>
-            <h2 className="mt-6 text-center text-2xl font-semibold tracking-tight text-stone-900">
+            <Heading as="h2" size="compact" className="mt-6 text-center">
               {selectedFlag.n}
-            </h2>
+            </Heading>
             {(() => {
               const card = cards[selectedFlag.c];
               const ph = cardPhase(card);
@@ -237,15 +217,15 @@ export function AtlasView() {
                   <p className="text-center text-sm text-stone-600">{fam.traco[selectedFlag.c]}</p>
                   <div className="mt-4 flex flex-wrap justify-center gap-3">
                     {sibs.map((m) => (
-                      <button
+                      <Button
                         key={m}
-                        type="button"
+                        variant="tile"
                         onClick={() => setSelectedCode(m)}
-                        className="flex flex-col items-center gap-1 rounded-lg p-1.5 hover:bg-stone-50"
+                        className="flex flex-col items-center gap-1 rounded-lg p-1.5"
                       >
                         <FlagImage code={m} size="xs" />
                         <span className="text-xs text-stone-500">{FLAG_BY_CODE.get(m)?.n}</span>
-                      </button>
+                      </Button>
                     ))}
                   </div>
                 </div>
@@ -253,37 +233,32 @@ export function AtlasView() {
             })()}
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => navigate(`/estudar/bandeira/${selectedFlag.c}`)}
-                className="rounded-full bg-stone-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-stone-700"
-              >
+              <Button size="small" onClick={() => navigate(`/estudar/bandeira/${selectedFlag.c}`)}>
                 Praticar
-              </button>
+              </Button>
               {cardPhase(cards[selectedFlag.c]) === "nova" ||
               cardPhase(cards[selectedFlag.c]) === "aprendendo" ? (
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="small"
                   disabled={busyCode === selectedFlag.c}
                   onClick={() => void markAsKnown(selectedFlag.c)}
-                  className="rounded-full border border-stone-300 px-5 py-2.5 text-sm font-semibold text-stone-900 hover:bg-stone-50"
                 >
                   Já sei
-                </button>
+                </Button>
               ) : null}
               {cards[selectedFlag.c]?.t ? (
-                <button
-                  type="button"
+                <Button
+                  variant="plain"
                   disabled={busyCode === selectedFlag.c}
                   onClick={() => void resetSingle(selectedFlag.c)}
                   className="text-sm text-stone-400 hover:text-rose-700"
                 >
                   Recomeçar
-                </button>
+                </Button>
               ) : null}
             </div>
-          </div>
-        </div>
+        </Dialog>
       ) : null}
     </div>
   );

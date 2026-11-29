@@ -27,7 +27,7 @@ globalThis.window = new EventTarget();
 globalThis.document = Object.assign(new EventTarget(), { visibilityState: "hidden" });
 globalThis.testIdentity = { userId: null }; // O visitante real usa cookie, sem credencial nesta API.
 
-const { bindOutbox, enqueueAnswer, flushOutbox } = await import("../client/outbox.ts");
+const { bindOutbox, clearOutbox, enqueueAnswer, flushOutbox } = await import("../client/outbox.ts");
 const correct = { code: "br", outcome: "correct" };
 const acknowledge = (body) => Response.json({ ids: body.answers.map(({ id }) => id) });
 const entries = (owner) => [...storage.keys()].filter((k) => k.startsWith(`bandeiras:v1:outbox:${owner}:answer:`));
@@ -102,4 +102,19 @@ test("carrega a fila gravada pelo cliente anterior e mantém respostas sem confi
   assert.equal(await flushOutbox(), false);
   assert.equal(storage.has(legacyKey), false);
   assert.equal(entries("guest-d").length, 1);
+});
+
+test("reset só descarta as respostas anteriores ao pedido da pessoa que o iniciou", (t) => {
+  bindOutbox("guest-reset", false);
+  let now = 123;
+  t.mock.method(Date, "now", () => now);
+  const before = enqueueAnswer(correct);
+  now++;
+  const later = enqueueAnswer({ code: "jp", outcome: "known" });
+  clearOutbox("outra-pessoa", Infinity);
+  assert.equal(entries("guest-reset").length, 2);
+  clearOutbox("guest-reset", before.at);
+  assert.deepEqual(entries("guest-reset").map(key => JSON.parse(storage.get(key)).id), [later.id]);
+  clearOutbox("guest-reset", later.at);
+  assert.equal(entries("guest-reset").length, 0);
 });

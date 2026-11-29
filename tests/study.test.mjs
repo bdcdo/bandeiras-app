@@ -156,14 +156,27 @@ test("retestes e continuações respeitam a pergunta anterior, inclusive com um 
   assert.deepEqual(codes(buildStudyQueue(seen, plan)), ["tm"]);
 });
 
-test("apresentação fica registrada sem erro; o cartão preserva revisão subsegundo e formato antigo", () => {
+test("o estudo continua quando não há novas ou só vence a bandeira da última pergunta", () => {
+  const scheduled = applyReview(undefined, "known", now);
+  const cards = Object.fromEntries(FLAGS.map(({ c }) => [c, scheduled]));
+  cards.br = { ...scheduled, n: now };
+  assert.deepEqual(codes(buildStudyQueue(cards, plan)), ["br"]);
+
+  for (const mode of ["daily", "extra-new"]) {
+    const steps = buildStudyQueue(cards, { ...plan, mode, previousCode: "br" });
+    assert.equal(steps.length, 8);
+    noConsecutive(steps, "br");
+  }
+  assert.deepEqual(codes(buildStudyQueue(cards, { ...plan, mode: "extra-new" })), ["br"]);
+});
+
+test("apresentação fica registrada sem erro; o cartão preserva revisão subsegundo", () => {
   const taught = applyReview(undefined, "introduced", now);
   assert.equal(taught.lapses, 0);
   assert.equal(taught.reps, 0);
   const reviewed = applyReview(taught, "mc_correct", now + 100);
   assert.equal(reviewed.reps, 1);
   assert.equal(parseCardsJson(serializeCardsJson({ br: reviewed })).br.t, now + 100);
-  assert.equal(parseCardsJson('{"br":[2.6,1,1795910000,1796270000,1,0]}').br.t, 1795910000000);
 });
 
 const FSRS_W = [
@@ -203,18 +216,14 @@ test("FSRS-6 bate com a fórmula em S0, R, intervalo e nas estabilidades de Good
   assert.ok(afterAgain.stability < againS);
 });
 
-test("migrar uma tupla de 6 números preserva o vencimento e o horário da revisão", () => {
-  const legacy = parseCardsJson('{"br":[2.6,1,1795910000,1796270000,1,0]}').br;
-  assert.equal(legacy.t, 1795910000000);
-  assert.equal(legacy.n, 1796270000000);
-  assert.equal(legacy.state, "revisando");
-  assert.equal(legacy.lapses, 0);
-  assert.equal(legacy.reps, 3);
-  assert.ok(Math.abs(legacy.stability - (legacy.n - legacy.t) / DAY_MS) < 1e-9);
-  const stored = parseCardsJson(serializeCardsJson({ br: legacy })).br;
-  assert.equal(stored.t, legacy.t);
-  assert.equal(stored.n, legacy.n);
-  assert.equal(stored.state, legacy.state);
+test("cartões v2 sobrevivem à gravação, e o formato antigo sem versão é ignorado", () => {
+  const card = applyReview(undefined, "correct", now - DAY_MS);
+  const stored = parseCardsJson(serializeCardsJson({ br: card })).br;
+  assert.equal(stored.t, card.t);
+  assert.equal(stored.n, card.n);
+  assert.equal(stored.state, card.state);
+  assert.deepEqual(parseCardsJson('{"br":[2.6,1,1795910000,1796270000,1,0]}'), {});
+  const legacy = stored;
 
   const early = { ...legacy, state: "revisando", reps: 2, t: now - DAY_MS, n: now + 1000 };
   const later = { ...legacy, state: "dominada", reps: 5, stability: 30, t: now - DAY_MS, n: now + 10 * DAY_MS };
@@ -251,6 +260,9 @@ test("errar o par indiscernível ou da mesma família antecipa só o vencimento"
   const unrelated = applyStudyAnswer(cards, "ro", "wrong", now, "br");
   assert.equal(unrelated.br.n, cards.br.n);
   assert.equal(unrelated.br.stability, 9);
+
+  const newer = { ...cards, td: { ...cards.td, t: now + 1 } };
+  assert.equal(applyStudyAnswer(newer, "ro", "wrong", now, "td").td, newer.td);
 });
 
 test("Good aumenta o intervalo e Again no mesmo dia não usa a estabilidade longa", () => {
@@ -279,6 +291,20 @@ test("Good aumenta o intervalo e Again no mesmo dia não usa a estabilidade long
   assert.notEqual(again.stability, long.stability);
 });
 
+test("o fuzz é estável ao reaplicar respostas e mantém o intervalo inteiro do FSRS", () => {
+  const br = applyStudyAnswer({}, "br", "known", now).br;
+  const jp = applyStudyAnswer({}, "jp", "known", now).jp;
+  assert.deepEqual(applyStudyAnswer({}, "br", "known", now).br, br);
+  assert.equal(br.stability, jp.stability);
+  assert.notEqual(br.n, jp.n);
+
+  const hard = applyStudyAnswer({}, "br", "mc_correct", now).br;
+  assert.equal(Math.floor((hard.n - now) / DAY_MS), 1);
+  const long = applyReview({ ...br, t: now - 200 * DAY_MS, stability: 200 }, "correct", now);
+  assert.equal(Math.floor((long.n - now) / DAY_MS), intervalAtRetention(long.stability));
+  assert.ok(long.n - now > 180 * DAY_MS);
+});
+
 test("a fila de bandeiras novas continua pedagógica e não segue o FSRS", () => {
   const order = FLAGS.map((flag) => flag.c);
   assert.deepEqual(selectNew(order, {}, 4), order.slice(0, 4));
@@ -303,5 +329,4 @@ test("a janela de 200 erros segue o horário original, conserva repetições e u
   assert.ok(Buffer.byteLength(log) < 2_700);
   assert.deepEqual(decoded, recentMistakes(errors));
   assert.equal(summarizeConfusions(decoded).suggested[0], "cg");
-  assert.deepEqual(decodeMistakes("cd>cg>i"), [{ flagCode: "cd", answerCode: "cg", atMs: 0 }]);
 });

@@ -23,6 +23,10 @@ import {
 import { enqueueAnswer, flushOutbox } from "../outbox";
 import { readLocal, removeLocal, useAppState, useLocalKey, writeLocal } from "../cache";
 import { FlagImage, preloadFlags } from "./FlagImage";
+import { Button, buttonClass, CloseButton, Input } from "../ui/controls";
+import { Heading, ProgressBar, Skeleton } from "../ui/feedback";
+import { CheckIcon } from "../ui/icons";
+import { cn } from "../ui/tokens";
 
 interface SavedQueue {
   queue: StudyStep[];
@@ -45,14 +49,6 @@ interface FeedbackState {
   note?: string;
 }
 
-const inputClass =
-  "min-w-0 flex-1 rounded-full border border-stone-300 bg-white px-5 py-3 text-base text-stone-900 outline-none placeholder:text-stone-400 focus:border-stone-900";
-/** Campo depois de acertar: a própria resposta fica verde, sem texto extra. */
-const inputSolvedClass =
-  "min-w-0 flex-1 rounded-full border border-emerald-600 bg-emerald-50 px-5 py-3 text-base font-medium text-emerald-900 outline-none";
-const primaryBtn =
-  "rounded-full bg-stone-900 px-6 py-3 text-sm font-semibold text-white transition hover:bg-stone-700 disabled:opacity-30";
-const quietBtn = "text-sm text-stone-500 hover:text-stone-900";
 
 export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
   const params = useParams<{ mode?: string; stageId?: string; familyId?: string; code?: string }>();
@@ -61,7 +57,6 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
   const state = useAppState();
   const confusions = state?.confusions ?? {};
 
-  const [round, setRound] = useState(0);
   const [queue, setQueue] = useState<StudyStep[] | null>(null);
   const [index, setIndex] = useState(0);
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
@@ -70,15 +65,13 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
   const [sessionCards, setSessionCards] = useState<CardsMap>({});
   const [stats, setStats] = useState({ reviewed: 0, correct: 0, newLearned: 0 });
   const [done, setDone] = useState(false);
-  // Soma de todos os blocos desta visita (o estudo contínuo emenda vários blocos)
-  const [totals, setTotals] = useState({ reviewed: 0, correct: 0, newLearned: 0 });
+  const [queueSessionKey, setQueueSessionKey] = useState<string | null>(null);
   // Passo "intro": primeiro a pessoa tenta digitar; só vê a apresentação se não souber
   const [introRevealed, setIntroRevealed] = useState(false);
   const [introWrongGuess, setIntroWrongGuess] = useState<string | null>(null);
   const [introKnown, setIntroKnown] = useState<{ note?: string } | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
-  const initializedKeyRef = useRef<string | null>(null);
   const advancedUid = useRef<string | null>(null);
   const drills = useRef<Record<string, { left: number; partner?: string }>>({});
   const carriedRetests = useRef<{ step: StudyStep; gapLeft: number }[]>([]);
@@ -88,39 +81,26 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
   const stageId = params.stageId ? Number(params.stageId) : undefined;
   const familyId = params.familyId;
   const singleCode = params.code;
-  const sessionKey = `${mode}|${stageId ?? ""}|${familyId ?? ""}|${singleCode ?? ""}|${round}`;
+  const progressResetAt = state?.progressResetAt ?? 0;
   // Onde a fila em andamento fica guardada, para recarregar a página sem trocar a pergunta
   const savedQueueKey = useLocalKey(`session:${mode}|${stageId ?? ""}|${familyId ?? ""}|${singleCode ?? ""}`);
+  const sessionKey = `${savedQueueKey}|${progressResetAt}`;
 
   useEffect(() => () => { void flushOutbox(); }, [mode, stageId, familyId, singleCode]);
 
-  // Monta a fila quando o estado chega ou quando a rodada/rota muda
+  // Monta a fila quando o estado chega ou quando a rota muda
   useEffect(() => {
-    if (!state) return;
-    if (initializedKeyRef.current === sessionKey) return;
-    initializedKeyRef.current = sessionKey;
+    if (!state || queueSessionKey === sessionKey) return;
     const settings = state.settings ?? DEFAULT_SETTINGS;
-    // Usa as cartas mais recentes conhecidas localmente (as gravações rodam em segundo plano)
-    const cards = round > 0 ? { ...state.cards, ...sessionCards } : state.cards;
+    const cards = state.cards;
 
     // Recarregou a página no meio do estudo: retoma a mesma fila, na mesma pergunta
-    const saved = round === 0 && savedQueueKey ? readLocal<SavedQueue>(savedQueueKey) : undefined;
-    if (saved && Date.now() - saved.at < SAVED_QUEUE_MAX_AGE_MS && saved.index < saved.queue.length) {
-      setSessionCards({ ...cards });
-      carriedRetests.current = [];
-      drills.current = {};
-      const previous = saved.queue[saved.index - 1]?.code;
-      const remaining = spaceStudySteps(saved.queue.slice(saved.index), previous);
-      setQueue(remaining);
-      setIndex(0);
-      resetStep();
-      setStats({ reviewed: 0, correct: 0, newLearned: 0 });
-      setTotals({ reviewed: 0, correct: 0, newLearned: 0 });
-      setDone(remaining.length === 0);
-      return;
-    }
+    const saved = savedQueueKey ? readLocal<SavedQueue>(savedQueueKey) : undefined;
+    const remaining = saved && saved.at > progressResetAt && Date.now() - saved.at < SAVED_QUEUE_MAX_AGE_MS
+      ? spaceStudySteps(saved.queue.slice(saved.index), saved.queue[saved.index - 1]?.code)
+      : [];
 
-    const built = buildStudyQueue(cards, {
+    const built = remaining.length ? remaining : buildStudyQueue(cards, {
       mode,
       newPerSession: settings.newPerSession,
       preferTyping: settings.preferTyping,
@@ -128,7 +108,6 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
       stageId,
       familyId,
       singleCode,
-      singleKind: round % 2 ? "mc-flag" : "mc-name",
       suggested: state.suggested,
       confusions
     });
@@ -139,11 +118,11 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
     setIndex(0);
     resetStep();
     setStats({ reviewed: 0, correct: 0, newLearned: 0 });
-    setTotals({ reviewed: 0, correct: 0, newLearned: 0 });
     setDone(built.length === 0);
-  }, [state, sessionKey]);
+    setQueueSessionKey(sessionKey);
+  }, [state, savedQueueKey, progressResetAt, sessionKey, queueSessionKey]);
 
-  const queuedStep = queue && !done ? queue[index] : undefined;
+  const queuedStep = queue && !done && queueSessionKey === sessionKey ? queue[index] : undefined;
   // Usa o conjunto de bandeiras vistas quando a pergunta entra na tela e mantém as opções fixas.
   const currentStep = useMemo(() => {
     if (!queuedStep) return undefined;
@@ -153,7 +132,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
 
   // Guarda a fila e a próxima pergunta ainda não respondida
   useEffect(() => {
-    if (!savedQueueKey || !queue) return;
+    if (!savedQueueKey || !queue || queueSessionKey !== sessionKey) return;
     if (done) {
       removeLocal(savedQueueKey);
       return;
@@ -167,7 +146,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
         : queue;
       writeLocal(savedQueueKey, { queue: savedQueue, index: next, at: Date.now() } satisfies SavedQueue);
     }
-  }, [savedQueueKey, queue, index, feedback, introKnown, introRevealed, done, currentStep]);
+  }, [savedQueueKey, sessionKey, queueSessionKey, queue, index, feedback, introKnown, introRevealed, done, currentStep]);
 
   useEffect(() => {
     if (
@@ -209,7 +188,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
     if (!autoNext) return;
     const timer = setTimeout(() => advance(), AUTO_ADVANCE_MS);
     return () => clearTimeout(timer);
-  }, [feedback, introKnown]);
+  }, [currentStep, feedback, introKnown]);
 
   // Atalhos: 1-4 escolhem, Enter continua
   useEffect(() => {
@@ -238,10 +217,10 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  if (!state || queue === null) {
+  if (!state || queue === null || queueSessionKey !== sessionKey) {
     return (
       <div className="mx-auto max-w-xl px-4 py-16">
-        <div className="mx-auto h-52 w-80 max-w-full animate-pulse rounded-xl bg-stone-100" />
+        <Skeleton className="mx-auto h-52 w-80 max-w-full" />
       </div>
     );
   }
@@ -280,9 +259,8 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
 
   function revealIntroduction(code: string, guessed?: string) {
     if (guessed !== undefined) {
-      enqueueAnswer({ code, outcome: "mistake", answerCode: resolveCountryInputDetailed(guessed)?.code });
-    }
-    if (!sessionCards[code]) {
+      grade(code, false, "wrong", resolveCountryInputDetailed(guessed)?.code);
+    } else if (!sessionCards[code]) {
       saveAnswer(code, "introduced");
       setStats((s) => ({ ...s, newLearned: s.newLearned + 1 }));
     }
@@ -307,7 +285,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
     }
     saveAnswer(code, "known");
     setStats((s) => ({ ...s, newLearned: s.newLearned + 1 }));
-    // Já conhece: tira os próximos passos dessa bandeira desta rodada
+    // Já conhece: tira os próximos passos dessa bandeira deste bloco
     setQueue((prev) =>
       prev ? [...prev.slice(0, index + 1), ...prev.slice(index + 1).filter((st) => st.code !== code)] : prev
     );
@@ -360,7 +338,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
     if (!currentStep || feedback) return;
     const target = currentStep.code;
     const isRight = chosenCode !== null && (chosenCode === target || areIndiscernible(chosenCode, target));
-    const outcome = !isRight ? "wrong" : currentStep.kind === "mc-flag" ? "correct" : "mc_correct";
+    const outcome = isRight ? "mc_correct" : "wrong";
     grade(target, isRight, outcome, chosenCode ?? undefined);
     setFeedback({ correct: isRight, chosenCode: chosenCode ?? undefined });
   }
@@ -448,8 +426,7 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
       setIndex(index + 1);
       return;
     }
-    flushStats();
-    // Estudo do dia e "novas" emendam o próximo bloco.
+    // Emenda o próximo bloco, incluindo a volta ao estudo do dia quando acabam as novas.
     if (continuous) {
       const next = buildStudyQueue({ ...state?.cards, ...sessionCards }, {
         mode,
@@ -457,7 +434,8 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
         preferTyping: settings.preferTyping,
         nowMs: Date.now(),
         suggested: state?.suggested,
-        confusions
+        confusions,
+        previousCode: currentStep.code
       });
       const spaced = spaceStudySteps(withCarriedRetests(next), currentStep.code);
       if (spaced.length) {
@@ -470,52 +448,23 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
     setDone(true);
   }
 
-  /** Soma o bloco concluído ao total da visita e zera o contador do bloco. */
-  function flushStats() {
-    if (stats.reviewed > 0 || stats.newLearned > 0) {
-      setTotals((t) => ({ reviewed: t.reviewed + stats.reviewed, correct: t.correct + stats.correct, newLearned: t.newLearned + stats.newLearned }));
-    }
-    setStats({ reviewed: 0, correct: 0, newLearned: 0 });
-  }
-
   // Tela de conclusão
   if (done) {
-    const sum = {
-      reviewed: totals.reviewed + stats.reviewed,
-      correct: totals.correct + stats.correct,
-      newLearned: totals.newLearned + stats.newLearned
-    };
-    const empty = sum.reviewed === 0 && sum.newLearned === 0;
-    const pct = sum.reviewed > 0 ? Math.round((sum.correct / sum.reviewed) * 100) : 100;
+    const empty = stats.reviewed === 0 && stats.newLearned === 0;
+    const pct = stats.reviewed > 0 ? Math.round((stats.correct / stats.reviewed) * 100) : 100;
     return (
       <div className="mx-auto max-w-md px-4 py-16 text-center">
-        <h1 className="text-3xl font-semibold tracking-tight text-stone-900">
-          {empty ? "Nada para estudar aqui agora" : "Rodada feita"}
-        </h1>
-        {!empty ? (
+        <Heading>{empty ? "Nada para estudar aqui agora" : `${pct}% de acerto`}</Heading>
+        {!empty && stats.newLearned > 0 ? (
           <p className="mt-3 text-stone-500">
-            {pct}% de acerto
-            {sum.newLearned > 0
-              ? `, ${sum.newLearned} ${sum.newLearned === 1 ? "nova" : "novas"}`
-              : ""}
+            {stats.newLearned} {stats.newLearned === 1 ? "nova" : "novas"}
           </p>
         ) : null}
         <div className="mt-10 flex flex-wrap justify-center gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              setQueue(null);
-              setDone(false);
-              setRound((r) => r + 1);
-            }}
-            className={primaryBtn}
-          >
-            Outra rodada
-          </button>
-          <Link
-            to="/"
-            className="rounded-full border border-stone-300 px-6 py-3 text-sm font-semibold text-stone-900 hover:bg-stone-50"
-          >
+          <Link to="/estudar" className={cn(buttonClass("primary", "regular"), "inline-block")}>
+            Continuar estudando
+          </Link>
+          <Link to="/" className={buttonClass("outline", "regular")}>
             Início
           </Link>
         </div>
@@ -540,28 +489,13 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
     <div className="mx-auto max-w-xl px-4 py-6 sm:py-10">
       {/* Topo */}
       <div className="flex items-center gap-4">
-        <button
-          type="button"
-          onClick={() => {
-            flushStats();
-            navigate("/");
-          }}
-          aria-label="Sair"
-          className="-ml-2 rounded-full px-2 py-1 text-lg leading-none text-stone-400 hover:text-stone-900"
-        >
-          ✕
-        </button>
-        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-stone-100">
-          <div
-            className="h-full rounded-full bg-stone-900 transition-all duration-300"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
+        <CloseButton aria-label="Sair" onClick={() => navigate("/")} className="-ml-2" />
+        <ProgressBar label="Progresso da sessão" percent={progressPct} className="flex-1" />
         {continuous ? (
-          <span className="text-sm tabular-nums text-stone-500">
+          <span role="status" className="text-sm tabular-nums text-stone-500">
             {state.todayReviews >= settings.dailyGoal
-              ? `${state.todayReviews} hoje`
-              : `${state.todayReviews}/${settings.dailyGoal}`}
+              ? `Hoje: ${state.todayReviews} · meta feita`
+              : `Hoje: ${state.todayReviews} de ${settings.dailyGoal}`}
           </span>
         ) : sessionTitle ? (
           <span className="hidden max-w-[10rem] truncate text-sm text-stone-500 sm:block">{sessionTitle}</span>
@@ -587,8 +521,9 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
         {currentStep.kind === "intro" && !introRevealed ? (
           <form className="mt-4 sm:mt-10" onSubmit={handleIntroGuess}>
             <div className="flex gap-2">
-              <input
-                ref={inputRef}
+              <Input
+                inputRef={inputRef}
+                variant={solved ? "correct" : "answer"}
                 type="text"
                 aria-label="País"
                 enterKeyHint="go"
@@ -599,21 +534,20 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
                 value={typed}
                 readOnly={solved}
                 onInput={(e) => setTyped(e.currentTarget.value)}
-                className={solved ? inputSolvedClass : inputClass}
               />
               <AnswerButton solved={solved} disabled={!typed.trim()} />
             </div>
             <div className={`mt-4 text-center ${solved ? "invisible" : ""}`}>
-              <button
-                type="button"
+              <Button
+                variant="quiet"
                 onClick={() => {
                   setTyped("");
                   revealIntroduction(flag.c);
                 }}
-                className={quietBtn}
+                className="text-sm"
               >
                 Não sei
-              </button>
+              </Button>
             </div>
           </form>
         ) : null}
@@ -626,23 +560,23 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
         {/* Apresentação */}
         {currentStep.kind === "intro" && !introKnown && introRevealed ? (
           <div className="mt-8 text-center">
-            <h1 className="text-3xl font-semibold tracking-tight text-stone-900">{flag.n}</h1>
+            <Heading>{flag.n}</Heading>
             <Explain
               target={flag.c}
               typed={introWrongGuess ?? undefined}
               wrongCode={introWrongGuess ? resolveCountryInputDetailed(introWrongGuess)?.code : undefined}
               note={introWrongGuess ? resolveCountryInputDetailed(introWrongGuess)?.note : undefined}
             />
-            <button type="button" onClick={advance} className={`${primaryBtn} mt-8`}>
+            <Button onClick={advance} className="mt-8">
               Continuar
-            </button>
+            </Button>
           </div>
         ) : null}
 
         {/* País -> bandeira */}
         {currentStep.kind === "mc-flag" && currentStep.options ? (
           <div>
-            <h1 className="text-center text-3xl font-semibold tracking-tight text-stone-900">{flag.n}</h1>
+            <Heading className="text-center">{flag.n}</Heading>
             {(!feedback || feedback.correct) ? (
               <div className="mt-8 grid grid-cols-2 gap-3">
                 {currentStep.options.map((code, i) => {
@@ -653,15 +587,15 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
                       ? "border-emerald-600 ring-2 ring-emerald-600/20"
                       : "border-stone-100 opacity-40";
                   return (
-                    <button
+                    <Button
                       key={code}
-                      type="button"
+                      variant="plain"
                       disabled={Boolean(feedback)}
                       onClick={() => handleChoice(code)}
                       className={`flex items-center justify-center rounded-2xl border-2 p-4 transition sm:p-6 ${style}`}
                     >
                       <FlagImage code={code} size="md" alt={`Opção ${i + 1}`} />
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -683,15 +617,15 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
                   ? "border-emerald-600 bg-emerald-50 text-emerald-900"
                   : "border-stone-100 text-stone-300";
               return (
-                <button
+                <Button
                   key={code}
-                  type="button"
+                  variant="plain"
                   disabled={Boolean(feedback)}
                   onClick={() => handleChoice(code)}
                   className={`rounded-2xl border-2 px-4 py-3.5 text-left font-medium transition ${style}`}
                 >
                   {opt.n}
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -701,8 +635,9 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
         {currentStep.kind === "type-name" && !fallbackToMc && (!feedback || feedback.correct) ? (
           <form className="mt-4 sm:mt-10" onSubmit={handleTypingSubmit}>
             <div className="flex gap-2">
-              <input
-                ref={inputRef}
+              <Input
+                inputRef={inputRef}
+                variant={solved ? "correct" : "answer"}
                 type="text"
                 aria-label="País"
                 enterKeyHint="go"
@@ -713,25 +648,24 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
                 value={typed}
                 readOnly={solved}
                 onInput={(e) => setTyped(e.currentTarget.value)}
-                className={solved ? inputSolvedClass : inputClass}
               />
               <AnswerButton solved={solved} disabled={!typed.trim()} />
             </div>
             <div className={`mt-4 flex justify-center gap-6 ${solved ? "invisible" : ""}`}>
-              <button
-                type="button"
+              <Button
+                variant="quiet"
                 onClick={() =>
                   setFallbackToMc(
                     shuffle([flag.c, ...pickDistractors(flag.c, 3, "smart", sessionCards, undefined, confusions[flag.c])])
                   )
                 }
-                className={quietBtn}
+                className="text-sm"
               >
                 Ver opções
-              </button>
-              <button type="button" onClick={() => handleChoice(null)} className={quietBtn}>
+              </Button>
+              <Button variant="quiet" onClick={() => handleChoice(null)} className="text-sm">
                 Não sei
-              </button>
+              </Button>
             </div>
           </form>
         ) : null}
@@ -739,9 +673,9 @@ export function StudySession({ forcedMode }: { forcedMode?: SessionMode }) {
         {/* "Não sei" nas questões de escolha */}
         {(currentStep.kind === "mc-name" || currentStep.kind === "mc-flag" || fallbackToMc) && !feedback ? (
           <div className="mt-5 text-center">
-            <button type="button" onClick={() => handleChoice(null)} className={quietBtn}>
+            <Button variant="quiet" onClick={() => handleChoice(null)} className="text-sm">
               Não sei
-            </button>
+            </Button>
           </div>
         ) : null}
 
@@ -775,9 +709,9 @@ function Correct({ note, onNext }: { note: string; onNext: () => void }) {
   return (
     <div className="mt-6 text-center">
       <p className="mx-auto max-w-sm text-sm text-stone-600">{note}</p>
-      <button type="button" onClick={onNext} className={`${primaryBtn} mt-6`}>
+      <Button onClick={onNext} className="mt-6">
         Continuar
-      </button>
+      </Button>
     </div>
   );
 }
@@ -791,16 +725,14 @@ function AnswerButton({ solved, disabled }: { solved: boolean; disabled: boolean
         aria-label="Certo"
         className="flex items-center justify-center rounded-full bg-emerald-600 px-6 py-3 text-white"
       >
-        <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" aria-hidden="true">
-          <path d="M5 12.5l4.5 4.5L19 7.5" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <CheckIcon />
       </span>
     );
   }
   return (
-    <button type="submit" disabled={disabled} className={primaryBtn}>
+    <Button type="submit" disabled={disabled}>
       OK
-    </button>
+    </Button>
   );
 }
 
@@ -821,9 +753,9 @@ function Result({
         {title}
       </p>
       {children}
-      <button type="button" onClick={onNext} className={`${primaryBtn} mt-8`}>
+      <Button onClick={onNext} className="mt-8">
         Continuar
-      </button>
+      </Button>
     </div>
   );
 }

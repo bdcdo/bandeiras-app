@@ -110,11 +110,11 @@ export function enqueueAnswer(answer: Omit<PendingAnswer, "id" | "at" | "tz">): 
 }
 
 /** Descarta apenas respostas anteriores ao reset confirmado para esta conta. */
-export function clearOutbox(before: number) {
-  if (!ownerId) return;
+export function clearOutbox(user: string, before: number) {
+  if (ownerId !== user) return;
   for (const [id, answer] of items) {
     if (answer.at > before) continue;
-    removeStored(ownerId, id);
+    removeStored(user, id);
     items.delete(id);
     volatile.delete(id);
   }

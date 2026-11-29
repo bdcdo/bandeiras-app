@@ -1,4 +1,4 @@
-import { FLAG_BY_CODE } from "./catalog";
+import { isFlagCode } from "./codes";
 
 export interface ConfusionPair {
   flagCode: string;
@@ -17,7 +17,7 @@ export function summarizeConfusions(rows: readonly ConfusionPair[]) {
     [...counts].sort((a, b) => b[1] - a[1]).map(([code]) => code);
 
   for (const { flagCode, answerCode } of rows) {
-    if (answerCode === flagCode || !FLAG_BY_CODE.has(answerCode) || !FLAG_BY_CODE.has(flagCode)) continue;
+    if (answerCode === flagCode || !isFlagCode(answerCode) || !isFlagCode(flagCode)) continue;
     guesses.set(answerCode, (guesses.get(answerCode) ?? 0) + 1);
     bump(flagCode, answerCode);
     bump(answerCode, flagCode);

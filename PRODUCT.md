@@ -7,7 +7,7 @@
 web
 
 ## Users
-The owner and their friends and family, Portuguese speakers who want to learn to recognise the 193 UN member flags bit by bit. They study in short sessions on a phone or a computer, about equally, and type country names on whichever keyboard they have.
+The owner and their friends and family, Portuguese speakers who want to learn to recognise the 193 UN member flags bit by bit. They study on a phone or a computer, about equally, and type country names on whichever keyboard they have. A daily goal marks the visit. After it, the person can keep studying for as long as they want.
 
 ## Product Purpose
 A spaced-repetition trainer for world flags. Each person signs in (or studies as a guest) and works through the flags in a progressive order: famous, distinct flags first, then flags that look like ones already learned. Success means someone comes back daily and steadily turns new flags into recognised ones, without the app feeling like homework.
@@ -16,7 +16,8 @@ A spaced-repetition trainer for world flags. Each person signs in (or studies as
 The order and the feedback are the product. Flags are introduced from most-likely-known to least-likely-known, in visual families, so look-alike pairs (Chad and Romania, Indonesia and Monaco) arrive only once anchors exist. Wrong answers show the two flags side by side with the trait that tells them apart. Identical pairs accept either answer.
 
 ## Operating Context
-- Study is one continuous stream with no round breaks: new flags are guessed by typing first and introduced only when the person doesn't know them. Reviews, multiple choice, and typed recall are mixed in.
+- Study is one continuous stream with no rounds and no end screen in the daily flow: new flags are guessed by typing first and introduced only when the person doesn't know them. Reviews, multiple choice, and typed recall are mixed in. The daily goal is a counter, not a stop.
+- Settings live on a quiet page, off the main navigation. Resetting progress is a second step on that page and requires typing ZERAR.
 - A 12-flag typed placement test skips stages the person already knows.
 - An atlas lists all 193 flags and the visual families.
 - Typing accepts answers without accents and accepts aliases such as Holanda.
